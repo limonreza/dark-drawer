@@ -89,4 +89,57 @@ pub enum VaultError {
     /// An AAD field or domain length cannot be encoded.
     #[error("associated-data encoding is invalid")]
     MalformedAssociatedData,
+
+    /// A filesystem/storage operation failed. Details are never included
+    /// because they may contain user paths or names.
+    #[error("a storage operation failed")]
+    StorageIo,
+
+    /// Another session or process holds the vault writer lock.
+    #[error("this vault is open in another operation")]
+    VaultBusy,
+
+    /// A destination path already exists; Durgo never overwrites it.
+    #[error("the destination already exists")]
+    DestinationExists,
+
+    /// The session is locked.
+    #[error("the vault is locked")]
+    Locked,
+
+    /// A vault/bundle limit would be exceeded.
+    #[error("the requested change would exceed a vault format limit")]
+    LimitExceeded,
+
+    /// The bundle framing, blob table or folder layout is malformed.
+    #[error("the bundle is malformed")]
+    MalformedBundle,
+
+    /// A bundle part failed its header, hash, offset or length checks.
+    #[error("a bundle part is damaged")]
+    DamagedBundlePart,
+
+    /// The selected split-bundle parts do not form one complete valid set.
+    #[error("the selected bundle parts are incomplete or inconsistent")]
+    InvalidPartSelection,
+
+    /// A blob referenced by the manifest is missing.
+    #[error("a referenced blob is missing")]
+    MissingBlob,
+
+    /// A blob referenced by the manifest is present more than once or extra.
+    #[error("the bundle contains unexpected blobs")]
+    UnexpectedBlob,
+
+    /// A blob ID already exists; blobs are never overwritten.
+    #[error("a blob with this ID already exists")]
+    DuplicateBlob,
+
+    /// A folder or item name violates the manifest name rules.
+    #[error("the name is invalid")]
+    InvalidName,
+
+    /// A requested item or folder does not exist in the authenticated manifest.
+    #[error("the requested item or folder was not found")]
+    NotFound,
 }

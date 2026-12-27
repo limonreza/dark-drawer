@@ -6,7 +6,12 @@
 //! manifest. Folders and items are sorted ascending by ID; chunks are in
 //! plaintext order by array position.
 
-use crate::limits::{MAX_FOLDERS, MAX_ITEMS, MAX_NAME_BYTES};
+use std::collections::{BTreeMap, BTreeSet};
+
+use zeroize::Zeroize;
+
+use crate::error::VaultError;
+use crate::limits::{MAX_CHUNK_SIZE, MAX_FOLDER_DEPTH, MAX_FOLDERS, MAX_ITEMS, MIN_CHUNK_SIZE};
 
 /// Top-level manifest.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -30,6 +35,12 @@ pub struct Folder {
     pub parent_id: Option<[u8; 16]>,
     /// 1..=255 UTF-8 bytes; not exactly `.` or `..`; unique among siblings.
     pub name: String,
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        self.name.zeroize();
+    }
 }
 
 /// Kind of media item.
@@ -107,6 +118,14 @@ pub struct Item {
     pub thumbnail: Option<Thumbnail>,
 }
 
+impl Drop for Item {
+    fn drop(&mut self) {
+        self.name.zeroize();
+        self.mime.zeroize();
+        self.file_key.zeroize();
+    }
+}
+
 /// A chunk reference in an item.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Chunk {
@@ -156,66 +175,110 @@ pub struct Thumbnail {
     pub key: [u8; 32],
 }
 
+impl Drop for Thumbnail {
+    fn drop(&mut self) {
+        self.key.zeroize();
+    }
+}
+
 /// Validation rules applied to a parsed manifest.
 impl Manifest {
     /// Validate all cross-field rules and limits (`FORMAT.md` section 6.4).
-    pub fn validate(&self) -> Result<(), crate::error::VaultError> {
+    pub fn validate(&self) -> Result<(), VaultError> {
+        if self.schema_version > 1 {
+            return Err(VaultError::UpdateRequired);
+        }
         if self.schema_version != 1 {
-            return Err(crate::error::VaultError::MalformedManifest);
+            return Err(VaultError::MalformedManifest);
         }
         if self.folders.len() > MAX_FOLDERS as usize {
-            return Err(crate::error::VaultError::MalformedManifest);
+            return Err(VaultError::MalformedManifest);
         }
         if self.items.len() > MAX_ITEMS as usize {
-            return Err(crate::error::VaultError::MalformedManifest);
+            return Err(VaultError::MalformedManifest);
+        }
+        if self.generation == 0 {
+            return Err(VaultError::MalformedManifest);
         }
 
-        let mut folder_ids = std::collections::BTreeSet::new();
-        let mut item_ids = std::collections::BTreeSet::new();
-        let mut blob_ids = std::collections::BTreeSet::new();
+        let mut folder_ids: BTreeSet<[u8; 16]> = BTreeSet::new();
+        let mut folder_by_id: BTreeMap<[u8; 16], &Folder> = BTreeMap::new();
+        let mut folder_siblings: BTreeSet<(Option<[u8; 16]>, String)> = BTreeSet::new();
+        let mut item_ids: BTreeSet<[u8; 16]> = BTreeSet::new();
+        let mut item_siblings: BTreeSet<(Option<[u8; 16]>, String)> = BTreeSet::new();
+        let mut blob_ids: BTreeSet<[u8; 16]> = BTreeSet::new();
+        let mut keys: BTreeSet<[u8; 32]> = BTreeSet::new();
 
-        // Folders sorted ascending by folder_id; unique.
+        // Folders sorted ascending by folder_id; unique IDs and sibling names.
         let mut prev_folder: Option<[u8; 16]> = None;
         for folder in &self.folders {
             if !folder_ids.insert(folder.folder_id) {
-                return Err(crate::error::VaultError::MalformedManifest);
+                return Err(VaultError::MalformedManifest);
             }
-            if let Some(prev) = prev_folder && folder.folder_id <= prev {
-                return Err(crate::error::VaultError::MalformedManifest);
+            if let Some(prev) = prev_folder
+                && folder.folder_id <= prev
+            {
+                return Err(VaultError::MalformedManifest);
             }
             prev_folder = Some(folder.folder_id);
+            folder_by_id.insert(folder.folder_id, folder);
 
             validate_name(&folder.name)?;
+            if !folder_siblings.insert((folder.parent_id, folder.name.clone())) {
+                return Err(VaultError::MalformedManifest);
+            }
         }
 
-        // Build folder set for parent reference validation.
-        let folder_set: std::collections::BTreeSet<[u8; 16]> = folder_ids.clone();
+        // Folder references exist, graph is acyclic, and depth <= 64.
+        for folder in &self.folders {
+            let mut visited: BTreeSet<[u8; 16]> = BTreeSet::new();
+            visited.insert(folder.folder_id);
+            let mut depth: u64 = 1;
+            let mut current = folder.parent_id;
+            while let Some(parent_id) = current {
+                if depth >= MAX_FOLDER_DEPTH {
+                    return Err(VaultError::MalformedManifest);
+                }
+                if !visited.insert(parent_id) {
+                    return Err(VaultError::MalformedManifest);
+                }
+                let Some(parent) = folder_by_id.get(&parent_id) else {
+                    return Err(VaultError::MalformedManifest);
+                };
+                depth += 1;
+                current = parent.parent_id;
+            }
+        }
 
         // Items sorted ascending by file_id; unique; never equal to a folder ID.
         let mut prev_item: Option<[u8; 16]> = None;
         for item in &self.items {
-            if folder_set.contains(&item.file_id) {
-                return Err(crate::error::VaultError::MalformedManifest);
+            if folder_ids.contains(&item.file_id) {
+                return Err(VaultError::MalformedManifest);
             }
             if !item_ids.insert(item.file_id) {
-                return Err(crate::error::VaultError::MalformedManifest);
+                return Err(VaultError::MalformedManifest);
             }
-            if let Some(prev) = prev_item && item.file_id <= prev {
-                return Err(crate::error::VaultError::MalformedManifest);
+            if let Some(prev) = prev_item
+                && item.file_id <= prev
+            {
+                return Err(VaultError::MalformedManifest);
             }
             prev_item = Some(item.file_id);
 
-            validate_name(&item.name)?;
+            if let Some(folder_id) = item.folder_id
+                && !folder_ids.contains(&folder_id)
+            {
+                return Err(VaultError::MalformedManifest);
+            }
 
-            // MIME: lowercase type/subtype, 1..=127 ASCII bytes.
-            if item.mime.is_empty() || item.mime.len() > 127 {
-                return Err(crate::error::VaultError::MalformedManifest);
+            validate_name(&item.name)?;
+            if !item_siblings.insert((item.folder_id, item.name.clone())) {
+                return Err(VaultError::MalformedManifest);
             }
-            if !item.mime.is_ascii() || item.mime != item.mime.to_ascii_lowercase() {
-                return Err(crate::error::VaultError::MalformedManifest);
-            }
-            if !item.mime.contains('/') {
-                return Err(crate::error::VaultError::MalformedManifest);
+
+            if !valid_mime(&item.mime) {
+                return Err(VaultError::MalformedManifest);
             }
 
             // Kind must agree with MIME top-level type.
@@ -227,75 +290,82 @@ impl Manifest {
                 _ => ItemKind::Other,
             };
             if item.kind != expected_kind {
-                return Err(crate::error::VaultError::MalformedManifest);
+                return Err(VaultError::MalformedManifest);
+            }
+
+            // duration_ms is null for image/other; audio/video may be null.
+            if matches!(item.kind, ItemKind::Image | ItemKind::Other) && item.duration_ms.is_some()
+            {
+                return Err(VaultError::MalformedManifest);
+            }
+
+            if !(MIN_CHUNK_SIZE..=MAX_CHUNK_SIZE).contains(&item.chunk_size) {
+                return Err(VaultError::MalformedManifest);
             }
 
             // Chunk layout rules (FORMAT.md section 5.2).
             if item.size == 0 {
                 if item.chunk_count != 0 || !item.chunks.is_empty() {
-                    return Err(crate::error::VaultError::MalformedManifest);
+                    return Err(VaultError::MalformedManifest);
                 }
             } else {
-                let expected_count = crate::format::chunk::chunk_count_for_size(
-                    item.size,
-                    item.chunk_size,
-                )?;
+                let expected_count =
+                    crate::format::chunk::chunk_count_for_size(item.size, item.chunk_size)
+                        .map_err(|_| VaultError::MalformedManifest)?;
                 if item.chunk_count != expected_count {
-                    return Err(crate::error::VaultError::MalformedManifest);
+                    return Err(VaultError::MalformedManifest);
                 }
                 if item.chunks.len() != item.chunk_count as usize {
-                    return Err(crate::error::VaultError::MalformedManifest);
+                    return Err(VaultError::MalformedManifest);
                 }
                 for (index, chunk) in item.chunks.iter().enumerate() {
-                    let expected_len =
-                        crate::format::chunk::chunk_plaintext_len(
-                            item.size,
-                            item.chunk_size,
-                            index as u64,
-                        )?;
+                    let expected_len = crate::format::chunk::chunk_plaintext_len(
+                        item.size,
+                        item.chunk_size,
+                        index as u64,
+                    )
+                    .map_err(|_| VaultError::MalformedManifest)?;
                     let expected_ciphertext = expected_len
                         .checked_add(16)
-                        .ok_or(crate::error::VaultError::MalformedManifest)?;
+                        .ok_or(VaultError::MalformedManifest)?;
                     if chunk.ciphertext_len != expected_ciphertext {
-                        return Err(crate::error::VaultError::MalformedManifest);
+                        return Err(VaultError::MalformedManifest);
                     }
-                    let _ = expected_len;
                 }
             }
 
-            // FileKey is 32 random bytes (always non-zero in practice, but we
-            // only check the length via the fixed array type).
-            let _ = item.file_key;
+            // FileKeys are never reused by another item/blob/key.
+            if !keys.insert(item.file_key) {
+                return Err(VaultError::MalformedManifest);
+            }
 
-            // Thumbnail bounds.
+            // Thumbnail bounds and key uniqueness.
             if let Some(thumb) = &item.thumbnail {
                 if thumb.plaintext_len == 0
                     || thumb.plaintext_len > crate::limits::MAX_THUMBNAIL_PLAINTEXT as u64
                 {
-                    return Err(crate::error::VaultError::MalformedManifest);
+                    return Err(VaultError::MalformedManifest);
                 }
                 let expected_ct = thumb
                     .plaintext_len
                     .checked_add(16)
-                    .ok_or(crate::error::VaultError::MalformedManifest)?;
+                    .ok_or(VaultError::MalformedManifest)?;
                 if thumb.ciphertext_len != expected_ct {
-                    return Err(crate::error::VaultError::MalformedManifest);
+                    return Err(VaultError::MalformedManifest);
                 }
-                let _ = thumb.key;
+                if !keys.insert(thumb.key) {
+                    return Err(VaultError::MalformedManifest);
+                }
+                if !blob_ids.insert(thumb.blob_id) {
+                    return Err(VaultError::MalformedManifest);
+                }
             }
 
-            // Collect blob IDs for global uniqueness.
+            // Collect chunk blob IDs for global uniqueness.
             for chunk in &item.chunks {
                 if !blob_ids.insert(chunk.blob_id) {
-                    return Err(crate::error::VaultError::MalformedManifest);
+                    return Err(VaultError::MalformedManifest);
                 }
-            }
-        }
-
-        // Thumbnail blob IDs also globally unique.
-        for item in &self.items {
-            if let Some(thumb) = &item.thumbnail && !blob_ids.insert(thumb.blob_id) {
-                return Err(crate::error::VaultError::MalformedManifest);
             }
         }
 
@@ -303,20 +373,70 @@ impl Manifest {
     }
 }
 
-fn validate_name(name: &str) -> Result<(), crate::error::VaultError> {
-    let bytes = name.as_bytes();
-    if bytes.is_empty() || bytes.len() > MAX_NAME_BYTES {
-        return Err(crate::error::VaultError::MalformedManifest);
+/// Validate item metadata fields that are independent of chunk contents.
+pub(crate) fn validate_item_metadata(
+    mime: &str,
+    kind: ItemKind,
+    duration_ms: Option<u64>,
+    chunk_size: u64,
+) -> Result<(), VaultError> {
+    if !valid_mime(mime) {
+        return Err(VaultError::MalformedManifest);
     }
-    if name == "." || name == ".." {
-        return Err(crate::error::VaultError::MalformedManifest);
+    let top = mime.split('/').next().unwrap_or("");
+    let expected_kind = match top {
+        "image" => ItemKind::Image,
+        "video" => ItemKind::Video,
+        "audio" => ItemKind::Audio,
+        _ => ItemKind::Other,
+    };
+    if kind != expected_kind {
+        return Err(VaultError::MalformedManifest);
     }
-    for &b in bytes {
-        if b == 0 || b == b'/' || b == b'\\' || b < 0x20 {
-            return Err(crate::error::VaultError::MalformedManifest);
-        }
+    if matches!(kind, ItemKind::Image | ItemKind::Other) && duration_ms.is_some() {
+        return Err(VaultError::MalformedManifest);
+    }
+    if !(MIN_CHUNK_SIZE..=MAX_CHUNK_SIZE).contains(&chunk_size) {
+        return Err(VaultError::MalformedManifest);
     }
     Ok(())
+}
+
+fn validate_name(name: &str) -> Result<(), VaultError> {
+    crate::manifest::naming::validate_name(name).map_err(|_| VaultError::MalformedManifest)
+}
+
+/// RFC 6838 restricted-name `type/subtype`: lowercase ASCII, both parts
+/// non-empty and starting alphanumeric, restricted charset, no parameters.
+fn valid_mime(mime: &str) -> bool {
+    if mime.is_empty() || mime.len() > 127 || !mime.is_ascii() {
+        return false;
+    }
+    if mime != mime.to_ascii_lowercase() {
+        return false;
+    }
+    let mut parts = mime.split('/');
+    let (Some(top), Some(sub), None) = (parts.next(), parts.next(), parts.next()) else {
+        return false;
+    };
+    valid_mime_part(top) && valid_mime_part(sub)
+}
+
+fn valid_mime_part(part: &str) -> bool {
+    let bytes = part.as_bytes();
+    let Some((&first, rest)) = bytes.split_first() else {
+        return false;
+    };
+    if !first.is_ascii_alphanumeric() {
+        return false;
+    }
+    rest.iter().all(|&b| {
+        b.is_ascii_alphanumeric()
+            || matches!(
+                b,
+                b'!' | b'#' | b'$' | b'&' | b'-' | b'^' | b'_' | b'.' | b'+'
+            )
+    })
 }
 
 #[cfg(test)]

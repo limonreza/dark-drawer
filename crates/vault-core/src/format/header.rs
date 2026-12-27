@@ -144,7 +144,9 @@ impl Slot {
         Ok(out)
     }
 
-    fn parse(bytes: &[u8]) -> Result<Self> {
+    /// Parse one encoded slot without its `u32` outer length prefix.
+    /// Hostile-input validation entry point used by tests and fuzzing.
+    pub fn parse(bytes: &[u8]) -> Result<Self> {
         if bytes.is_empty() || bytes.len() > MAX_SLOT_BYTES {
             return Err(VaultError::MalformedHeader);
         }
@@ -286,6 +288,15 @@ impl UnlockedHeader {
 
     pub(crate) fn master_key(&self) -> &MasterKey {
         &self.master_key
+    }
+
+    /// Replace the authenticated header after a header-only rewrite, verifying
+    /// its MAC with the existing MasterKey.
+    pub(crate) fn replace_header(&mut self, header: Header) -> Result<()> {
+        header.verify_mac(&self.master_key)?;
+        self.read_only = header.has_disabled_slots();
+        self.header = header;
+        Ok(())
     }
 }
 
@@ -493,7 +504,7 @@ impl Header {
         Ok(())
     }
 
-    fn verify_mac(&self, master_key: &MasterKey) -> Result<()> {
+    pub(crate) fn verify_mac(&self, master_key: &MasterKey) -> Result<()> {
         let prefix = self.serialize_prefix()?;
         let key = derive_header_mac_key(master_key.as_bytes(), &self.vault_id)?;
         if hmac_sha256_verify(&*key, &prefix, &self.header_mac)? {

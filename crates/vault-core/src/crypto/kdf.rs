@@ -159,9 +159,5 @@ pub fn derive_manifest_key(
     master_key: &[u8; 32],
     vault_id: &[u8; 16],
 ) -> Result<Zeroizing<[u8; 32]>> {
-    hkdf_sha256_32(
-        master_key,
-        vault_id,
-        DOMAIN_MANIFEST_KEY.as_bytes(),
-    )
+    hkdf_sha256_32(master_key, vault_id, DOMAIN_MANIFEST_KEY.as_bytes())
 }

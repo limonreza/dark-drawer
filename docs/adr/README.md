@@ -29,13 +29,14 @@ This directory records decisions that affect the format, security properties, pu
 | D21 | Split-part import uses user-selected files identified only by each part header; export filenames are conventions, not import validation, and no sibling directory is scanned. | Accepted; [0021](0021-header-identified-part-import.md) |
 | D22 | `MAX_ITEMS` is 150,000 (format limit; application enforces 50,000 until benchmarks justify raising it); bulk mutations require batched manifest commits (generation once per batch; earlier batches survive later failure); benchmark 50,000 and 150,000 items before Phase 2 freeze. | Accepted; [0022](0022-item-limit-and-batched-commits.md) |
 | D23 | Duplicate names are resolved automatically with `" (n)"` from n=2: folders append, items insert before the last extension (leading/trailing dot is not an extension), subject to a Unicode-scalar-truncated 255-byte limit; existing entries are never renamed; exporters also resolve the shared item/folder namespace. | Accepted; [0023](0023-automatic-name-allocation.md) |
+| D24 | Phase 2 scale baseline recorded on an Apple M4 Mac mini (50,000 and 150,000 items, one 1,000-change batch commit and one single-item commit); provisional CI budgets set and application cap kept at 50,000 until the reference/CI machine is confirmed. | Accepted provisionally; [0024](0024-phase2-scale-benchmark-baseline.md) |
 
 ## Pending, conditions and remaining inputs
 
 - `FORMAT.md` and format-dependent records D6, D7 and D9 are approved for Phase 1 and expected to freeze at the end of Phase 2; any change requires an ADR and regenerated affected vectors.
 - Review of media-doc record D10 and the residual leakage listed in `docs/MEDIA_SCRUBBING.md` sections 5.5 and 6.2.
 - Phase 3 entry condition for D1: compare `exifkit` with alternatives and test it on real phone camera files before final approval.
-- Record the 50,000-item and 150,000-item benchmarks and set CI budgets and any justified application item cap before the Phase 2 freeze (D22).
+- Confirm the reference/CI machine and validate the D24 benchmark baseline and provisional CI budgets before the Phase 2 freeze (D22/D24); the application item cap stays at 50,000 until then.
 - Real `branding.toml` values (display name, Android package ID, Apple bundle ID, keyring service) and the private `SECURITY.md` reporting channel.
 
 ## Format for new records

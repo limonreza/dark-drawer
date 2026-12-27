@@ -59,6 +59,9 @@ pub const MAX_NAME_BYTES: usize = 255;
 /// The application enforces 50,000 items until benchmarks justify raising its
 /// own cap up to this format limit.
 pub const MAX_ITEMS: u64 = 150_000;
+/// Application-enforced item cap until the benchmark baseline justifies raising
+/// it within the format limit.
+pub const APPLICATION_MAX_ITEMS: usize = 50_000;
 /// Maximum number of folders per vault.
 pub const MAX_FOLDERS: u64 = 100_000;
 /// Maximum folder nesting depth.

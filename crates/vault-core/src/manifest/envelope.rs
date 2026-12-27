@@ -46,14 +46,10 @@ pub fn seal_manifest_file(
     Ok(out)
 }
 
-/// Open and authenticate a manifest file object, returning the plaintext CBOR
-/// zeroized on drop.
-pub fn open_manifest_file(
-    blob: &[u8],
-    vault_id: &[u8; 16],
-    master_key: &[u8; 32],
-) -> Result<Zeroizing<Vec<u8>>> {
-    if blob.len() < HEADER_SIZE {
+/// Validate the manifest file's clear framing (no decryption). This is used
+/// by quick verification and before credential-based opening.
+pub fn validate_manifest_framing(blob: &[u8]) -> Result<()> {
+    if blob.len() < HEADER_SIZE + crate::limits::TAG_BYTES || blob.len() > MAX_MANIFEST_BYTES {
         return Err(VaultError::MalformedManifest);
     }
     if &blob[0..5] != b"DRGV1" {
@@ -63,6 +59,9 @@ pub fn open_manifest_file(
         return Err(VaultError::MalformedManifest);
     }
     let format_version = u16::from_be_bytes([blob[6], blob[7]]);
+    if format_version > FORMAT_VERSION {
+        return Err(VaultError::UpdateRequired);
+    }
     if format_version != FORMAT_VERSION {
         return Err(VaultError::MalformedManifest);
     }
@@ -70,6 +69,18 @@ pub fn open_manifest_file(
     if flags != FLAGS {
         return Err(VaultError::MalformedManifest);
     }
+    Ok(())
+}
+
+/// Open and authenticate a manifest file object, returning the plaintext CBOR
+/// zeroized on drop.
+pub fn open_manifest_file(
+    blob: &[u8],
+    vault_id: &[u8; 16],
+    master_key: &[u8; 32],
+) -> Result<Zeroizing<Vec<u8>>> {
+    validate_manifest_framing(blob)?;
+    let format_version = u16::from_be_bytes([blob[6], blob[7]]);
     let nonce: [u8; NONCE_BYTES] = blob[10..10 + NONCE_BYTES]
         .try_into()
         .map_err(|_| VaultError::MalformedManifest)?;
@@ -77,8 +88,8 @@ pub fn open_manifest_file(
 
     let key = derive_manifest_key(master_key, vault_id)?;
     let aad = crate::crypto::aad::manifest_aad(format_version, vault_id)?;
-    let plaintext = aead::open(&key, &nonce, ciphertext, &aad)
-        .map_err(|_| VaultError::ManifestIntegrity)?;
+    let plaintext =
+        aead::open(&key, &nonce, ciphertext, &aad).map_err(|_| VaultError::ManifestIntegrity)?;
     Ok(plaintext)
 }
 

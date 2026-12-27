@@ -1,0 +1,80 @@
+[package]
+name = "vault-core-fuzz"
+version = "0.0.1"
+edition = "2024"
+license = "MPL-2.0"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "=0.4.13"
+
+[dependencies.vault-core]
+path = "../crates/vault-core"
+
+[[bin]]
+name = "header"
+path = "fuzz_targets/header.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "slot"
+path = "fuzz_targets/slot.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "manifest_envelope"
+path = "fuzz_targets/manifest_envelope.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "manifest_cbor"
+path = "fuzz_targets/manifest_cbor.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "bundle_archive"
+path = "fuzz_targets/bundle_archive.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "bundle_part"
+path = "fuzz_targets/bundle_part.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "bundle_folder"
+path = "fuzz_targets/bundle_folder.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "chunk_range"
+path = "fuzz_targets/chunk_range.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "passphrase_nfc"
+path = "fuzz_targets/passphrase_nfc.rs"
+test = false
+doc = false
+bench = false
+
+[workspace]

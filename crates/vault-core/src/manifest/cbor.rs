@@ -7,13 +7,13 @@
 //! integer keys in ascending order and serializes through `ciborium`. A
 //! byte-for-byte round-trip check rejects any non-canonical encoding.
 
-use ciborium::value::Integer;
-use ciborium::{de, ser, Value};
 use crate::error::{Result, VaultError};
+use crate::limits::MAX_CBOR_DEPTH;
 use crate::manifest::schema::{
     Chunk, Folder, Item, ItemKind, Manifest, ScrubMode, Thumbnail, ThumbnailFormat,
 };
-use crate::limits::MAX_CBOR_DEPTH;
+use ciborium::value::Integer;
+use ciborium::{Value, de, ser};
 
 /// Decode and validate a manifest CBOR byte string.
 ///
@@ -22,6 +22,7 @@ use crate::limits::MAX_CBOR_DEPTH;
 pub fn cbor_to_manifest(bytes: &[u8]) -> Result<Manifest> {
     let value = parse_cbor(bytes)?;
     let manifest = value_to_manifest(&value)?;
+    manifest.validate()?;
     let round_tripped = manifest_to_cbor_bytes(&manifest)?;
     if round_tripped != bytes {
         return Err(VaultError::MalformedManifest);
@@ -29,8 +30,17 @@ pub fn cbor_to_manifest(bytes: &[u8]) -> Result<Manifest> {
     Ok(manifest)
 }
 
+/// Canonical CBOR byte length of one item entry (used for batch budget
+/// estimates).
+pub(crate) fn encoded_item_len(item: &Item) -> Result<usize> {
+    let value = item_to_value(item)?;
+    let bytes = value_to_bytes(&value)?;
+    Ok(bytes.len())
+}
+
 /// Encode a typed manifest into canonical CBOR bytes.
 pub fn manifest_to_cbor_bytes(manifest: &Manifest) -> Result<Vec<u8>> {
+    manifest.validate()?;
     let value = manifest_to_value(manifest)?;
     value_to_bytes(&value)
 }
@@ -61,6 +71,18 @@ fn value_to_manifest(value: &Value) -> Result<Manifest> {
     let map = req_map(value)?;
     let keys = map_keys_ascending(map)?;
 
+    // The schema version is the first key in canonical order. Check it before
+    // validating the rest so a future schema reports "update the app" rather
+    // than a malformed-manifest error caused by unknown/new fields.
+    if let Some((Value::Integer(key), first_value)) = map.first()
+        && u64::try_from(*key).ok() == Some(1)
+    {
+        let first_schema = req_u64(first_value)?;
+        if first_schema > 1 {
+            return Err(VaultError::UpdateRequired);
+        }
+    }
+
     let mut schema_version: Option<u64> = None;
     let mut generation: Option<u64> = None;
     let mut folders: Option<Vec<Folder>> = None;
@@ -81,6 +103,9 @@ fn value_to_manifest(value: &Value) -> Result<Manifest> {
     let folders = folders.ok_or(VaultError::MalformedManifest)?;
     let items = items.ok_or(VaultError::MalformedManifest)?;
 
+    if schema_version > 1 {
+        return Err(VaultError::UpdateRequired);
+    }
     if schema_version != 1 {
         return Err(VaultError::MalformedManifest);
     }
@@ -224,7 +249,10 @@ fn req_u64(value: &Value) -> Result<u64> {
 /// Extract a fixed-size byte array from a `Value`.
 fn req_bytes<const N: usize>(value: &Value) -> Result<[u8; N]> {
     match value {
-        Value::Bytes(bytes) => bytes.as_slice().try_into().map_err(|_| VaultError::MalformedManifest),
+        Value::Bytes(bytes) => bytes
+            .as_slice()
+            .try_into()
+            .map_err(|_| VaultError::MalformedManifest),
         _ => Err(VaultError::MalformedManifest),
     }
 }
@@ -243,10 +271,14 @@ fn map_keys_ascending(map: &[(Value, Value)]) -> Result<Vec<u64>> {
     let mut keys = Vec::with_capacity(map.len());
     for (key, _) in map {
         let k = match key {
-            Value::Integer(int) => u64::try_from(*int).map_err(|_| VaultError::MalformedManifest)?,
+            Value::Integer(int) => {
+                u64::try_from(*int).map_err(|_| VaultError::MalformedManifest)?
+            }
             _ => return Err(VaultError::MalformedManifest),
         };
-        if let Some(last) = keys.last() && k <= *last {
+        if let Some(last) = keys.last()
+            && k <= *last
+        {
             return Err(VaultError::MalformedManifest);
         }
         keys.push(k);

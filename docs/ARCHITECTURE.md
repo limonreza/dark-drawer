@@ -1,6 +1,6 @@
 # Durgo architecture
 
-Status: **Phase 1 implementation** (evolved from the Phase 0 record), updated 2026-12-26 with review decisions. Phase 1 code exists in `crates/vault-core`; later phases are not started. This document describes the workspace, module boundaries, storage behavior, dependencies and verification plan. It is subordinate to `FORMAT.md` (normative bytes; D6, D7 and D9 approved for Phase 1 and expected to freeze at the end of Phase 2) and `THREAT_MODEL.md` (scope and residual risk). Decisions recorded as accepted in section 12 are settled; Phase 2 implementation still requires explicit approval.
+Status: **Phase 2 implementation** (evolved from the Phase 0 record), updated 2026-12-27 with Phase 2 implementation notes. `crates/vault-core` now contains the Phase 1 primitives plus the manifest layer, local storage/bundles, unlocked session operations, failure-injection/cross-process tests, Phase 2 golden fixtures and the Phase 2 parser fuzz targets. Phase 3 (`vault-media`, CLI, FFI) is not started. This document describes the workspace, module boundaries, storage behavior, dependencies and verification plan. It is subordinate to `FORMAT.md` (normative bytes; D6, D7 and D9 approved for Phase 1 and expected to freeze at the end of Phase 2) and `THREAT_MODEL.md` (scope and residual risk). Decisions recorded as accepted in section 12 are settled; the Phase 2 baseline is recorded in ADR 0024 with the reference/CI machine confirmation still pending.
 
 ## 1. Design constraints
 
@@ -216,7 +216,7 @@ Permanent quarantine deletion is a separate `purge_quarantine` operation, requir
 
 All `FORMAT.md` section 3 limits are enforced before allocation. `MAX_ITEMS` format limit is 150,000; the application enforces 50,000 until benchmarks justify raising it within that limit (with the 64 MiB manifest still a separate hard cap). In addition, implementation caps listing/iteration state rather than collecting it: `list_chunks` visits entries; bundle import/export processes blobs one at a time; manifest validation counts arrays as it walks them. `MAX_MANIFEST_BYTES` (64 MiB) is checked on the clear envelope before AEAD decryption; a 64 MiB ciphertext allocation is bounded and reused only within one operation.
 
-Bulk mutations are implemented with batched manifest commits as required by `FORMAT.md` section 6.6: default target up to 1,000 changes, stopping before 16 MiB of manifest plaintext growth or 8 GiB of staged new blob data, whichever comes first (implementation budgets, not wire limits). A batch is committed once and increments `generation` once; earlier batches survive later failure/cancel and are reported. Before Phase 2 freeze, the 50,000-item (application cap) and 150,000-item (format limit) benchmarks in `FORMAT.md` section 11 must record wall time, peak RSS and batching counters on a named reference machine in an ADR; CI budgets and any justified application cap come from that baseline, and per-item manifest rewrite/fsync is a failure.
+Bulk mutations are implemented with batched manifest commits as required by `FORMAT.md` section 6.6: default target up to 1,000 changes, stopping before 16 MiB of canonical manifest plaintext growth within the batch (not the absolute manifest size, so large valid manifests can still batch) or 8 GiB of staged new blob data, whichever comes first (implementation budgets, not wire limits). A batch is committed once and increments `generation` once; earlier batches survive later failure/cancel and are reported. The 50,000-item (application cap) and 150,000-item (format limit) benchmarks in `FORMAT.md` section 11 are recorded in ADR 0024 (provisional Apple M4 baseline: 150,000 items open in 497 ms, 1,000-change batch in 11,913 ms with one commit, single-item commit in 629 ms, peak RSS 1,194 MiB, manifest 28,356,274 bytes); the application cap stays at 50,000 until the reference/CI machine is confirmed, and per-item manifest rewrite/fsync is a failure.
 
 ## 9. Branding and configuration
 
@@ -279,7 +279,7 @@ Custom pure-Rust code in `vault-media`: ISO-BMFF box walker/filter for MP4/MOV/M
 | `toml` | 1.2.3+spec-1.1.0 | MIT OR Apache-2.0 | 1.85 | `xtask` build-time branding parse only |
 | `serde` | 1.0.230 | MIT OR Apache-2.0 | 1.71 | `xtask` branding deserialization only |
 | `proptest` | 1.12.0 | MIT OR Apache-2.0 | 1.88 | Property tests for parsers, bounds and no-panic behavior (dev) |
-| `hex` | 0.4.3 | MIT OR Apache-2.0 | — | Test vectors/fixtures (dev; already a core dependency) |
+| `hex` | 0.4.3 | MIT OR Apache-2.0 | — | Test vectors/fixtures (dev only; production uses local lowercase-hex helpers) |
 | `tempfile` | 3.27.0 | MIT OR Apache-2.0 | 1.63 | Tests for staging/atomicity (already a core dependency) |
 | `libfuzzer-sys` | 0.4.13 | (MIT OR Apache-2.0) AND NCSA | — | `fuzz/` targets only; nightly toolchain, separate lockfile |
 
@@ -330,7 +330,7 @@ Additionally: `cargo doc --no-deps` warnings check, `cargo test` under the pinne
 
 ### 11.3 Fuzz targets
 
-`header`, `slot`, `manifest_envelope`, `manifest_cbor`, `bundle_archive`, `bundle_part`, `bundle_folder`, `chunk_range`, `passphrase_nfc` (bounded-length property), and media targets `media_detect`, `jpeg`, `png`, `webp`, `isobmff`, `mp3_tags`, `mp3_frames`. Each target calls the same validation entry point used in production and asserts either a typed error or a well-formed result, never a panic or OOM beyond the configured limits. There are no HEIF or FLAC Mode A parser targets because those paths do not exist in v1. Seed corpora use project-generated fixtures, not personal media.
+`header`, `slot`, `manifest_envelope`, `manifest_cbor`, `bundle_archive`, `bundle_part`, `bundle_folder`, `chunk_range`, `passphrase_nfc` (bounded-length property), and media targets `media_detect`, `jpeg`, `png`, `webp`, `isobmff`, `mp3_tags`, `mp3_frames`. Each target calls the same validation entry point used in production and asserts either a typed error or a well-formed result, never a panic or OOM beyond the configured limits. The nine Phase 2 targets and their seed corpora live in `fuzz/` (separate lockfile, `libfuzzer-sys =0.4.13`, nightly cargo-fuzz); seeds are derived from the Phase 1/2 golden fixtures, not personal media. Media targets arrive with `vault-media`. There are no HEIF or FLAC Mode A parser targets because those paths do not exist in v1.
 
 ## 12. Accepted decisions, conditions and remaining items
 
@@ -358,5 +358,5 @@ Still pending from Phase 0:
 2. **Media docs review:** confirm the ISO-BMFF in-place zeroing design and the documented residual leakage in `docs/MEDIA_SCRUBBING.md` sections 5.2–5.5 and 6.2.
 3. **Branding and security contact:** real values for `branding.toml` (display name, Android package ID, Apple bundle ID, keyring service) are needed before Phase 1/5, and the private vulnerability-reporting channel for `SECURITY.md` is needed before publishing the repository.
 4. **Rust toolchain:** Rust 1.95 and `cargo-deny` are required for all Phase 1 gates and are installed for local verification.
-5. **50,000-item and 150,000-item benchmarks:** record the reference-machine baselines and set CI budgets before Phase 2 freeze (ADR D22).
+5. **50,000-item and 150,000-item benchmarks:** initial baseline and provisional CI budgets are recorded in ADR 0024; confirm the reference/CI machine and validate budgets before Phase 2 freeze (D22/D24). The application cap remains 50,000 until then.
 6. **Format freeze:** v1 format should not be declared frozen until Phase 2's negative tests, crash tests and fuzzing pass. Early v1 drafts may change only with updated `FORMAT.md`, ADRs and regenerated golden vectors.
