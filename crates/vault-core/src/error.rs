@@ -78,6 +78,14 @@ pub enum VaultError {
     #[error("chunk authentication failed")]
     ChunkAuthenticationFailed,
 
+    /// The manifest CBOR is malformed or fails schema validation.
+    #[error("the manifest is malformed")]
+    MalformedManifest,
+
+    /// The manifest AEAD tag did not verify.
+    #[error("manifest authentication failed")]
+    ManifestIntegrity,
+
     /// An AAD field or domain length cannot be encoded.
     #[error("associated-data encoding is invalid")]
     MalformedAssociatedData,

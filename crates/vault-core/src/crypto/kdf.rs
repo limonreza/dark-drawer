@@ -10,7 +10,7 @@ use subtle::ConstantTimeEq;
 use unicode_normalization::UnicodeNormalization;
 use zeroize::Zeroizing;
 
-use crate::crypto::aad::DOMAIN_HEADER_MAC_KEY;
+use crate::crypto::aad::{DOMAIN_HEADER_MAC_KEY, DOMAIN_MANIFEST_KEY};
 use crate::error::{Result, VaultError};
 use crate::limits::{
     DEFAULT_ARGON2_M_KIB, DEFAULT_ARGON2_P, DEFAULT_ARGON2_T, MAX_ARGON2_M_KIB, MAX_ARGON2_P,
@@ -151,5 +151,17 @@ pub fn recovery_kek(entropy: &[u8; 32], slot_salt: &[u8; 16]) -> Result<Zeroizin
         entropy,
         slot_salt,
         crate::crypto::aad::DOMAIN_SLOT_RECOVERY_KEK.as_bytes(),
+    )
+}
+
+/// Derive `K_manifest` from the MasterKey and vault ID.
+pub fn derive_manifest_key(
+    master_key: &[u8; 32],
+    vault_id: &[u8; 16],
+) -> Result<Zeroizing<[u8; 32]>> {
+    hkdf_sha256_32(
+        master_key,
+        vault_id,
+        DOMAIN_MANIFEST_KEY.as_bytes(),
     )
 }

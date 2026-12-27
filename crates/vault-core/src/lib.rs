@@ -9,6 +9,7 @@ pub mod crypto;
 pub mod error;
 pub mod format;
 pub mod limits;
+pub mod manifest;
 
 pub use error::{Result, VaultError};
 
