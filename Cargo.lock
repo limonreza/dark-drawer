@@ -683,6 +683,7 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "rpassword",
+ "rustix",
  "tempfile",
  "vault-core",
  "zeroize",
