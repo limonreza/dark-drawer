@@ -617,10 +617,9 @@ impl UnlockedVault {
                 })
             }
             Err(e) => {
+                // `publish_new` owns rollback of a rename it completed. Only
+                // our own staging path is safe to remove here.
                 let _ = fs::remove_dir_all(&kept_path);
-                if e != VaultError::DestinationExists && destination.exists() {
-                    let _ = fs::remove_dir_all(destination);
-                }
                 Err(e)
             }
         }

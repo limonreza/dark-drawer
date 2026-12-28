@@ -34,7 +34,7 @@ pub(crate) const STAGE_PREFIX: &str = ".drgo-stage-";
 /// fault. Every arm is consumed by the next matching storage step.
 #[cfg(test)]
 pub(crate) mod fault {
-    use std::cell::Cell;
+    use std::cell::RefCell;
 
     /// One atomic storage step that can be forced to fail.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,31 +45,40 @@ pub(crate) mod fault {
         Rename,
         DirFsync,
         PublishDirFsync,
+        Rollback,
     }
 
     thread_local! {
-        static NEXT: Cell<Option<Point>> = const { Cell::new(None) };
+        static PENDING: RefCell<Vec<Point>> = const { RefCell::new(Vec::new()) };
     }
 
     /// Arm one failure for the current thread.
     pub fn arm(point: Point) {
-        NEXT.with(|next| next.set(Some(point)));
+        PENDING.with(|pending| pending.borrow_mut().push(point));
     }
 
-    /// Consume the armed failure when it matches `point`.
+    /// Arm several failures for the current thread (each consumed on its
+    /// matching step, in any order).
+    pub fn arm_sequence(points: &[Point]) {
+        PENDING.with(|pending| pending.borrow_mut().extend_from_slice(points));
+    }
+
+    /// Consume the first armed failure matching `point`.
     pub fn take(point: Point) -> bool {
-        NEXT.with(|next| match next.get() {
-            Some(armed) if armed == point => {
-                next.set(None);
+        PENDING.with(|pending| {
+            let mut pending = pending.borrow_mut();
+            if let Some(index) = pending.iter().position(|armed| *armed == point) {
+                pending.remove(index);
                 true
+            } else {
+                false
             }
-            _ => false,
         })
     }
 
     /// Clear any pending failure (used for test cleanup).
     pub fn clear() {
-        NEXT.with(|next| next.set(None));
+        PENDING.with(|pending| pending.borrow_mut().clear());
     }
 }
 
@@ -217,9 +226,16 @@ impl LocalVaultAdapter {
         rename_no_replace(&self.vault_dir, &destination, VaultError::DestinationExists)?;
         #[cfg(test)]
         if take_fault(Point::PublishDirFsync) {
+            rollback_created(&destination)?;
             return Err(VaultError::StorageIo);
         }
-        sync_dir(&parent)?;
+        if let Err(e) = sync_dir(&parent) {
+            // The rename landed and created this destination. Roll back only
+            // that newly created object; a pre-existing destination never
+            // reaches this point because rename is no-replace.
+            rollback_created(&destination)?;
+            return Err(e);
+        }
         Ok(Self {
             vault_dir: destination,
             _lock: self._lock,
@@ -605,28 +621,35 @@ pub fn publish_no_replace(staged: &Path, destination: &Path) -> Result<()> {
     rename_no_replace(staged, destination, VaultError::DestinationExists)?;
     #[cfg(test)]
     if take_fault(Point::PublishDirFsync) {
-        rollback_published(destination);
+        rollback_created(destination)?;
         return Err(VaultError::StorageIo);
     }
     if let Err(e) = sync_dir(parent) {
-        // The rename landed but its durability sync failed. Roll the newly
-        // published object back so an error never leaves a visible export.
-        rollback_published(destination);
+        // The rename landed but its durability sync failed. Roll back only the
+        // object this publish created; never touch a pre-existing collision.
+        rollback_created(destination)?;
         return Err(e);
     }
     Ok(())
 }
 
-fn rollback_published(destination: &Path) {
-    match fs::symlink_metadata(destination) {
-        Ok(meta) if meta.file_type().is_dir() => {
-            let _ = fs::remove_dir_all(destination);
-        }
-        Ok(_) => {
-            let _ = fs::remove_file(destination);
-        }
-        Err(_) => {}
+/// Remove a destination that this operation just created with a successful
+/// no-replace rename. Callers only invoke this after that rename succeeded.
+/// If removal itself fails the error is reported to the caller and no further
+/// destructive cleanup is attempted; a pre-existing destination never reaches
+/// this helper.
+fn rollback_created(destination: &Path) -> Result<()> {
+    #[cfg(test)]
+    if take_fault(Point::Rollback) {
+        return Err(VaultError::StorageIo);
     }
+    let meta = fs::symlink_metadata(destination).map_err(io_err)?;
+    if meta.file_type().is_dir() {
+        fs::remove_dir_all(destination).map_err(io_err)?;
+    } else {
+        fs::remove_file(destination).map_err(io_err)?;
+    }
+    Ok(())
 }
 
 // ── helpers ─────────────────────────────────────────────────────────────
@@ -877,6 +900,125 @@ mod tests {
         assert_eq!(read_bounded_regular(&path, 5).unwrap(), b"hello");
         assert!(read_bounded_regular(&path, 4).is_err());
         assert!(read_bounded_regular(&path, 10_000).unwrap() == b"hello");
+    }
+
+    #[test]
+    fn failed_publish_never_removes_preexisting_destination() {
+        let root = tempfile::tempdir().unwrap();
+
+        // Directory publish: a pre-existing destination survives a forced
+        // pre-rename error (not reported as DestinationExists) and a real
+        // collision. Rename is no-replace, so rollback must never run here.
+        let existing_dir = root.path().join("existing-vault");
+        fs::create_dir(&existing_dir).unwrap();
+        fs::write(existing_dir.join("marker"), b"keep").unwrap();
+        let staging_path = root.path().join(".drgo-stage-test-dir");
+        let staged = LocalVaultAdapter::create_staging(&staging_path).unwrap();
+        fs::write(staging_path.join("new"), b"ours").unwrap();
+        fault::arm(Point::Rename);
+        assert_eq!(
+            staged.publish_new(&existing_dir).err(),
+            Some(VaultError::StorageIo)
+        );
+        fault::clear();
+        assert_eq!(fs::read(existing_dir.join("marker")).unwrap(), b"keep");
+        assert!(!existing_dir.join("new").exists());
+        assert!(staging_path.join("new").exists());
+
+        let staged_collision = LocalVaultAdapter::create_staging(root.path().join("s2")).unwrap();
+        assert_eq!(
+            staged_collision.publish_new(&existing_dir).err(),
+            Some(VaultError::DestinationExists)
+        );
+        assert_eq!(fs::read(existing_dir.join("marker")).unwrap(), b"keep");
+
+        // File publish: same guarantee for archive-style destinations.
+        let staged_file = root.path().join(".drgo-tmp-file");
+        fs::write(&staged_file, b"ours").unwrap();
+        let existing_file = root.path().join("existing.drg");
+        fs::write(&existing_file, b"old").unwrap();
+        fault::arm(Point::Rename);
+        assert_eq!(
+            publish_no_replace(&staged_file, &existing_file).err(),
+            Some(VaultError::StorageIo)
+        );
+        fault::clear();
+        assert_eq!(fs::read(&existing_file).unwrap(), b"old");
+        assert_eq!(fs::read(&staged_file).unwrap(), b"ours");
+        assert_eq!(
+            publish_no_replace(&staged_file, &existing_file).err(),
+            Some(VaultError::DestinationExists)
+        );
+        assert_eq!(fs::read(&existing_file).unwrap(), b"old");
+    }
+
+    #[test]
+    fn rollback_removes_only_created_object_and_reports_its_own_failure() {
+        let root = tempfile::tempdir().unwrap();
+        let sentinel = root.path().join("unrelated");
+        fs::write(&sentinel, b"keep").unwrap();
+
+        // Successful rollback after the rename: our published file is gone,
+        // the unrelated sibling is untouched.
+        let staged = root.path().join(".drgo-tmp-ok");
+        fs::write(&staged, b"ours").unwrap();
+        let dest = root.path().join("rolled-back.drg");
+        fault::arm(Point::PublishDirFsync);
+        assert_eq!(
+            publish_no_replace(&staged, &dest).err(),
+            Some(VaultError::StorageIo)
+        );
+        fault::clear();
+        assert!(!dest.exists());
+        assert!(!staged.exists());
+        assert_eq!(fs::read(&sentinel).unwrap(), b"keep");
+
+        // Rollback itself fails: the just-published file is reported as an
+        // error but left in place (never silently removed later), and the
+        // caller has no destination-removal fallback.
+        let staged2 = root.path().join(".drgo-tmp-fail");
+        fs::write(&staged2, b"ours2").unwrap();
+        let dest2 = root.path().join("rollback-failed.drg");
+        fault::arm_sequence(&[Point::PublishDirFsync, Point::Rollback]);
+        assert_eq!(
+            publish_no_replace(&staged2, &dest2).err(),
+            Some(VaultError::StorageIo)
+        );
+        fault::clear();
+        assert_eq!(fs::read(&dest2).unwrap(), b"ours2");
+        assert!(!staged2.exists());
+        assert_eq!(fs::read(&sentinel).unwrap(), b"keep");
+
+        // Directory/vault publish follows the same rules.
+        let staging_path = root.path().join(".drgo-stage-ok");
+        let staged_vault = LocalVaultAdapter::create_staging(&staging_path).unwrap();
+        fs::write(staging_path.join("vault-marker"), b"ours-vault").unwrap();
+        let dest_dir = root.path().join("rolled-back-vault");
+        fault::arm(Point::PublishDirFsync);
+        assert_eq!(
+            staged_vault.publish_new(&dest_dir).err(),
+            Some(VaultError::StorageIo)
+        );
+        fault::clear();
+        assert!(!dest_dir.exists());
+        assert!(!staging_path.exists());
+
+        let staging_path2 = root.path().join(".drgo-stage-fail");
+        let staged_vault2 = LocalVaultAdapter::create_staging(&staging_path2).unwrap();
+        fs::write(staging_path2.join("vault-marker"), b"ours-vault-2").unwrap();
+        let dest_dir2 = root.path().join("rollback-failed-vault");
+        fault::arm_sequence(&[Point::PublishDirFsync, Point::Rollback]);
+        assert_eq!(
+            staged_vault2.publish_new(&dest_dir2).err(),
+            Some(VaultError::StorageIo)
+        );
+        fault::clear();
+        assert_eq!(
+            fs::read(dest_dir2.join("vault-marker")).unwrap(),
+            b"ours-vault-2"
+        );
+        assert!(!staging_path2.exists());
+        assert_eq!(fs::read(&sentinel).unwrap(), b"keep");
     }
 
     #[test]

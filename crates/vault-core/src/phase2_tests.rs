@@ -1698,9 +1698,143 @@ fn phase2_scale_benchmarks() {
     }
 }
 
+// ── 50,000-item per-operation memory profile (setup excluded) ──────────
+
+fn profile_folders() -> Vec<Folder> {
+    (0..100usize)
+        .map(|i| {
+            let mut folder_id = [0xffu8; 16];
+            folder_id[8..].copy_from_slice(&(i as u64).to_be_bytes());
+            Folder {
+                folder_id,
+                parent_id: None,
+                name: format!("folder-{i}"),
+            }
+        })
+        .collect()
+}
+
+#[test]
+#[ignore = "50,000-item per-operation memory profile; run with --ignored --nocapture"]
+fn phase2_memory_profile_50k() {
+    let header = create_vault_header(PASS, |_| true).unwrap();
+    let header_bytes = header.header_bytes().unwrap();
+    let master_key = *header.master_key().as_bytes();
+    let vault_id = *header.header().vault_id();
+    let root = tempfile::tempdir().unwrap();
+
+    for (name, total) in [
+        ("vault-50000", 50_000usize),
+        ("vault-49000", 49_000usize),
+        ("vault-49999", 49_999usize),
+    ] {
+        let base = bench_items(total);
+        let dir = root.path().join(name);
+        fs::create_dir(&dir).unwrap();
+        let vault_dir = write_bench_vault(&dir, &base, &header_bytes, &master_key, &vault_id);
+        drop(base);
+        assert!(vault_dir.is_dir());
+    }
+
+    let exe = std::env::current_exe().unwrap();
+    for (op, fixture) in [
+        ("open", "vault-50000"),
+        ("list", "vault-50000"),
+        ("batch_add", "vault-49000"),
+        ("single_add", "vault-49999"),
+    ] {
+        let output = std::process::Command::new(&exe)
+            .args([
+                "--exact",
+                "phase2_tests::memory_profile_child",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env("DRGO_MEM_OP", op)
+            .env("DRGO_MEM_VAULT", root.path().join(fixture).join("vault"))
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{op} child failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let line = stdout
+            .lines()
+            .find(|line| line.starts_with("PROFILE "))
+            .unwrap_or_else(|| panic!("missing PROFILE line for {op}: {stdout}"));
+        println!("{line}");
+    }
+}
+
+#[test]
+#[ignore = "helper process for phase2_memory_profile_50k"]
+fn memory_profile_child() {
+    let Ok(op) = std::env::var("DRGO_MEM_OP") else {
+        return;
+    };
+    let vault_dir = std::path::PathBuf::from(std::env::var("DRGO_MEM_VAULT").unwrap());
+    let cancel = CancellationToken::new();
+    let (baseline, peak, retained, detail) = match op.as_str() {
+        "open" => {
+            let baseline = current_rss_kib();
+            let sampler = RssSampler::start();
+            let vault =
+                UnlockedVault::open_vault(&vault_dir, Credential::Passphrase(PASS), &cancel)
+                    .unwrap();
+            let peak = sampler.finish();
+            let retained = current_rss_kib();
+            let detail = format!("generation={}", vault.generation().unwrap());
+            (baseline, peak, retained, detail)
+        }
+        "list" => {
+            let vault =
+                UnlockedVault::open_vault(&vault_dir, Credential::Passphrase(PASS), &cancel)
+                    .unwrap();
+            let baseline = current_rss_kib();
+            let sampler = RssSampler::start();
+            let listed = vault.manifest().unwrap();
+            let peak = sampler.finish();
+            let retained = current_rss_kib();
+            let detail = format!("items={}", listed.items.len());
+            (baseline, peak, retained, detail)
+        }
+        "batch_add" | "single_add" => {
+            let vault =
+                UnlockedVault::open_vault(&vault_dir, Credential::Passphrase(PASS), &cancel)
+                    .unwrap();
+            let count = if op == "batch_add" { 1_000 } else { 1 };
+            let folders = profile_folders();
+            let (metas, mut readers) = bench_added_items(count, &folders, "profile");
+            let mut inputs: Vec<ItemInput<'_>> = metas
+                .into_iter()
+                .zip(readers.iter_mut())
+                .map(|(metadata, reader)| ItemInput { metadata, reader })
+                .collect();
+            let baseline = current_rss_kib();
+            let sampler = RssSampler::start();
+            let report = vault
+                .import_items_at_format_limit(&mut inputs, &cancel, Default::default())
+                .unwrap();
+            let peak = sampler.finish();
+            let retained = current_rss_kib();
+            assert_eq!(report.committed.len(), count);
+            assert_eq!(vault.generation().unwrap(), 2);
+            let detail = format!("committed={count} generation=2");
+            (baseline, peak, retained, detail)
+        }
+        other => panic!("unknown profile op {other}"),
+    };
+    println!(
+        "PROFILE op={op} baseline_kib={baseline} peak_kib={peak} delta_kib={} retained_kib={retained} {detail}",
+        peak.saturating_sub(baseline)
+    );
+}
+
 // ── Failure injection (atomicity/crash matrix) ─────────────────────────
 
-use crate::storage::adapter::fault::{Point, arm, clear};
+use crate::storage::adapter::fault::{Point, arm, arm_sequence, clear};
 
 fn assert_no_temp_entries(dir: &Path) {
     for entry in fs::read_dir(dir).unwrap() {
@@ -1852,6 +1986,18 @@ fn failure_injection_new_vault_and_bundle_exports() {
         assert_no_temp_entries(root.path());
     }
 
+    // If rollback fails after a completed publish, the error is returned and
+    // the newly created vault stays visible; no second destructive cleanup is
+    // attempted by the session layer.
+    let dest = root.path().join("new-rollback-fails");
+    arm_sequence(&[Point::PublishDirFsync, Point::Rollback]);
+    let result = UnlockedVault::create_vault(&dest, PASS, |_| true, true, &c);
+    clear();
+    assert_eq!(result.err(), Some(VaultError::StorageIo));
+    assert!(dest.join("header.drg").is_file());
+    assert!(dest.join("manifest.drg").is_file());
+    assert!(dest.join("blobs").is_dir());
+
     // Build one small vault for export failure injection.
     let (vault, _) = create_unlocked(root.path());
     vault
@@ -1922,6 +2068,43 @@ fn failure_injection_new_vault_and_bundle_exports() {
             assert!(!dest.exists(), "{mode_name} {point:?} left destination");
             assert_no_temp_entries(&export_root);
         }
+    }
+
+    // Rollback failure on each export form returns an error and leaves only
+    // the complete artifact this export created; unrelated entries remain.
+    let keep = export_root.join("keep.txt");
+    fs::write(&keep, b"keep").unwrap();
+    for mode_name in ["archive", "folder", "parts"] {
+        let dest = export_root.join(format!("{mode_name}-rollback-fails"));
+        arm_sequence(&[Point::PublishDirFsync, Point::Rollback]);
+        let result = if mode_name == "archive" {
+            crate::storage::bundle::ExportBundleAdapter::write_archive(
+                &dest, &header, &manifest, &blobs,
+            )
+        } else if mode_name == "folder" {
+            crate::storage::bundle::ExportBundleAdapter::write_folder(
+                &dest, &header, &manifest, &blobs,
+            )
+        } else {
+            crate::storage::bundle::ExportBundleAdapter::write_parts(
+                &dest,
+                &header,
+                &manifest,
+                &blobs,
+                crate::limits::MIN_PART_SIZE,
+            )
+        };
+        clear();
+        assert_eq!(result.err(), Some(VaultError::StorageIo), "{mode_name}");
+        assert!(dest.exists(), "{mode_name} lost its created artifact");
+        if mode_name == "folder" {
+            assert!(dest.join("header.drg").is_file());
+            assert!(dest.join("manifest.drg").is_file());
+        } else if mode_name == "parts" {
+            assert!(fs::read_dir(&dest).unwrap().next().is_some());
+        }
+        assert_eq!(fs::read(&keep).unwrap(), b"keep");
+        assert_no_temp_entries(&export_root);
     }
 
     // The source vault remains fully openable and unchanged by all failures.

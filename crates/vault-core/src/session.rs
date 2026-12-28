@@ -430,13 +430,11 @@ impl UnlockedVault {
         let adapter = match adapter.publish_new(destination) {
             Ok(adapter) => adapter,
             Err(e) => {
+                // `publish_new` rolls back its own successful rename on a
+                // post-rename sync error. Never remove `destination` here: a
+                // failed rename (including a pre-existing collision) leaves
+                // only this operation's staging path to clean up.
                 let _ = fs::remove_dir_all(&_kept_path);
-                // A post-rename directory-fsync error leaves the complete
-                // vault directory visible at the destination. Remove only our
-                // own publish (never a pre-existing destination collision).
-                if e != VaultError::DestinationExists && destination.exists() {
-                    let _ = fs::remove_dir_all(destination);
-                }
                 return Err(e);
             }
         };
