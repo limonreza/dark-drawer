@@ -1,0 +1,22 @@
+[package]
+name = "vault-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "vault-cli"
+path = "src/main.rs"
+
+[dependencies]
+clap = { version = "=4.6.10", features = ["derive"] }
+rpassword = "=8.0.0"
+vault-core = { version = "=0.1.0", path = "../vault-core" }
+zeroize = { version = "=1.9.2", features = ["derive"] }
+
+[dev-dependencies]
+tempfile = "=3.27.0"

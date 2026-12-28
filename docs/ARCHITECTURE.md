@@ -1,6 +1,6 @@
 # Durgo architecture
 
-Status: **Phase 2 implementation** (evolved from the Phase 0 record), updated 2026-12-27 with Phase 2 implementation notes. `crates/vault-core` now contains the Phase 1 primitives plus the manifest layer, local storage/bundles, unlocked session operations, failure-injection/cross-process tests, Phase 2 golden fixtures and the Phase 2 parser fuzz targets. Phase 3 (`vault-media`, CLI, FFI) is not started. This document describes the workspace, module boundaries, storage behavior, dependencies and verification plan. It is subordinate to `FORMAT.md` (normative bytes; D6, D7 and D9 approved for Phase 1 and expected to freeze at the end of Phase 2) and `THREAT_MODEL.md` (scope and residual risk). Decisions recorded as accepted in section 12 are settled; the Phase 2 baseline is recorded in ADR 0024 with the reference/CI machine confirmation still pending.
+Status: **Phase 2 implementation and hardening** (evolved from the Phase 0 record), updated 2026-12-28 with Phase 2 follow-up notes. `crates/vault-core` contains the Phase 1 primitives plus the manifest layer, local storage/bundles, unlocked session operations, failure-injection/cross-process tests, Phase 2 golden fixtures and the Phase 2 parser fuzz targets. `crates/vault-cli` now provides the Phase 1/2 command-line front end (see `crates/vault-cli/README.md`). Phase 3 (`vault-media`, FFI) is not started. This document describes the workspace, module boundaries, storage behavior, dependencies and verification plan. It is subordinate to `FORMAT.md` (normative bytes; D6, D7 and D9 approved for Phase 1 and expected to freeze at the end of Phase 2) and `THREAT_MODEL.md` (scope and residual risk). Decisions recorded as accepted in section 12 are settled; the Phase 2 baseline is recorded in ADR 0024 with the reference/CI machine confirmation still pending.
 
 ## 1. Design constraints
 
@@ -44,7 +44,7 @@ Durgo/
 │   ├── vault-media/               detection, scrubbers, post-checks; no keys, no disk writes
 │   │   ├── src/{lib.rs, detect.rs, image.rs, isobmff.rs, mp3.rs}
 │   │   └── tests/                 real-file fixtures and oracle comparisons
-│   ├── vault-cli/                 clap front end, prompts, explicit export, paths and files
+│   ├── vault-cli/                 clap front end, prompts, explicit export, paths and files (Phase 1/2 commands)
 │   ├── vault-ffi/                 Phase 4 UniFFI surface; no business logic
 │   └── vault-branding/            generated Rust constants/build helper; never hand edited
 ├── xtask/                         branding validation and native-file generation
