@@ -6,7 +6,7 @@
 //! manifest. Folders and items are sorted ascending by ID; chunks are in
 //! plaintext order by array position.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use zeroize::Zeroize;
 
@@ -201,30 +201,20 @@ impl Manifest {
             return Err(VaultError::MalformedManifest);
         }
 
-        let mut folder_ids: BTreeSet<[u8; 16]> = BTreeSet::new();
-        let mut folder_by_id: BTreeMap<[u8; 16], &Folder> = BTreeMap::new();
-        let mut folder_siblings: BTreeSet<(Option<[u8; 16]>, String)> = BTreeSet::new();
-        let mut item_ids: BTreeSet<[u8; 16]> = BTreeSet::new();
-        let mut item_siblings: BTreeSet<(Option<[u8; 16]>, String)> = BTreeSet::new();
-        let mut blob_ids: BTreeSet<[u8; 16]> = BTreeSet::new();
-        let mut keys: BTreeSet<[u8; 32]> = BTreeSet::new();
-
-        // Folders sorted ascending by folder_id; unique IDs and sibling names.
+        // Folder IDs are sorted ascending, so ordering enforces uniqueness and
+        // parent lookups need no map allocation. Sibling sets borrow names.
+        let mut folder_siblings: BTreeSet<(Option<[u8; 16]>, &str)> = BTreeSet::new();
         let mut prev_folder: Option<[u8; 16]> = None;
         for folder in &self.folders {
-            if !folder_ids.insert(folder.folder_id) {
-                return Err(VaultError::MalformedManifest);
-            }
             if let Some(prev) = prev_folder
                 && folder.folder_id <= prev
             {
                 return Err(VaultError::MalformedManifest);
             }
             prev_folder = Some(folder.folder_id);
-            folder_by_id.insert(folder.folder_id, folder);
 
             validate_name(&folder.name)?;
-            if !folder_siblings.insert((folder.parent_id, folder.name.clone())) {
+            if !folder_siblings.insert((folder.parent_id, folder.name.as_str())) {
                 return Err(VaultError::MalformedManifest);
             }
         }
@@ -242,21 +232,28 @@ impl Manifest {
                 if !visited.insert(parent_id) {
                     return Err(VaultError::MalformedManifest);
                 }
-                let Some(parent) = folder_by_id.get(&parent_id) else {
-                    return Err(VaultError::MalformedManifest);
-                };
+                let parent = self
+                    .folders
+                    .binary_search_by(|candidate| candidate.folder_id.cmp(&parent_id))
+                    .ok()
+                    .map(|index| &self.folders[index])
+                    .ok_or(VaultError::MalformedManifest)?;
                 depth += 1;
                 current = parent.parent_id;
             }
         }
 
         // Items sorted ascending by file_id; unique; never equal to a folder ID.
+        let mut item_siblings: BTreeSet<(Option<[u8; 16]>, &str)> = BTreeSet::new();
+        let mut blob_ids: BTreeSet<[u8; 16]> = BTreeSet::new();
+        let mut keys: BTreeSet<[u8; 32]> = BTreeSet::new();
         let mut prev_item: Option<[u8; 16]> = None;
         for item in &self.items {
-            if folder_ids.contains(&item.file_id) {
-                return Err(VaultError::MalformedManifest);
-            }
-            if !item_ids.insert(item.file_id) {
+            if self
+                .folders
+                .binary_search_by(|folder| folder.folder_id.cmp(&item.file_id))
+                .is_ok()
+            {
                 return Err(VaultError::MalformedManifest);
             }
             if let Some(prev) = prev_item
@@ -267,13 +264,16 @@ impl Manifest {
             prev_item = Some(item.file_id);
 
             if let Some(folder_id) = item.folder_id
-                && !folder_ids.contains(&folder_id)
+                && self
+                    .folders
+                    .binary_search_by(|folder| folder.folder_id.cmp(&folder_id))
+                    .is_err()
             {
                 return Err(VaultError::MalformedManifest);
             }
 
             validate_name(&item.name)?;
-            if !item_siblings.insert((item.folder_id, item.name.clone())) {
+            if !item_siblings.insert((item.folder_id, item.name.as_str())) {
                 return Err(VaultError::MalformedManifest);
             }
 

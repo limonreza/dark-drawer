@@ -12,7 +12,7 @@ workspace = true
 argon2 = { version = "=0.6.0", default-features = false, features = ["alloc", "zeroize"] }
 bip39 = { version = "=3.0.0", features = ["zeroize"] }
 chacha20poly1305 = { version = "=0.11.0", default-features = false, features = ["alloc", "zeroize"] }
-ciborium = "=0.2.2"
+ciborium = { version = "=0.2.2", optional = true }
 fs4 = "=1.1.1"
 getrandom = "=0.4.4"
 hkdf = "=0.13.0"
@@ -25,5 +25,9 @@ thiserror = "=2.0.24"
 unicode-normalization = "=0.1.26"
 zeroize = { version = "=1.9.2", features = ["derive"] }
 
+[features]
+reference-decoder = ["dep:ciborium"]
+
 [dev-dependencies]
+ciborium = "=0.2.2"
 hex = "=0.4.3"

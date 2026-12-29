@@ -13,6 +13,7 @@ libfuzzer-sys = "=0.4.13"
 
 [dependencies.vault-core]
 path = "../crates/vault-core"
+features = ["reference-decoder"]
 
 [[bin]]
 name = "header"
@@ -38,6 +39,13 @@ bench = false
 [[bin]]
 name = "manifest_cbor"
 path = "fuzz_targets/manifest_cbor.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "manifest_cbor_diff"
+path = "fuzz_targets/manifest_cbor_diff.rs"
 test = false
 doc = false
 bench = false

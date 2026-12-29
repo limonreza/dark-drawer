@@ -3,7 +3,8 @@
 - Date: 2026-12-28
 - Scope: the nine Phase 2 `cargo-fuzz` targets in `fuzz/` (`header`, `slot`,
   `manifest_envelope`, `manifest_cbor`, `bundle_archive`, `bundle_part`,
-  `bundle_folder`, `chunk_range`, `passphrase_nfc`).
+  `bundle_folder`, `chunk_range`, `passphrase_nfc`), plus the Step 4
+  differential target `manifest_cbor_diff`.
 - Toolchain: `cargo +nightly fuzz` with `libfuzzer-sys =0.4.13`.
 - Host: Apple M4 Mac mini (arm64, macOS), same provisional reference host as
   ADR 0024.
@@ -48,6 +49,23 @@ The two previously trivial targets improved most:
   Repository seeds cover zero-size, minimum/maximum plaintext, multiple chunks
   and oversize chunk metadata.
 
+## Differential manifest CBOR fuzzing (Step 4)
+
+`manifest_cbor_diff` enables the optional `reference-decoder` feature on
+`vault-core` and compares the direct strict canonical codec with the retained
+`ciborium` reference decoder (ADR 0025). For each input it requires matching
+accept/reject results, identical error variants, identical decoded manifests
+and byte-identical canonical re-encoding.
+
+- Date: 2026-12-29
+- Command: `cargo +nightly fuzz run manifest_cbor_diff <corpus> -- -artifact_prefix=<dir>/`
+- Result: 6,353,744 executions in 241 seconds, 0 artifacts, 1,390 corpus files.
+- Three pre-check divergences for malformed/noncanonical newer-schema inputs
+  were fixed during the campaign before this clean run. No wire-format change
+  was made; golden vectors and the full test suite pass unchanged.
+
+## Other target notes
+
 Other targets inspected and updated where coverage was dominated by
 unexercised public methods or unseeded branches:
 
@@ -72,6 +90,9 @@ for t in header slot manifest_envelope manifest_cbor bundle_archive \
     -max_total_time=610 -print_final_stats=1 -print_coverage=1 \
     -artifact_prefix="$ARTIFACTS/$t-"
 done
+# Step 4 differential decoder target
+cargo +nightly fuzz run manifest_cbor_diff "$CORPUS/manifest_cbor_diff" -- \
+  -artifact_prefix="$ARTIFACTS/manifest_cbor_diff-"
 ```
 
 Repository seeds live in `fuzz/seeds/<target>/`; they are derived from the

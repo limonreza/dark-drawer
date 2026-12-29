@@ -44,6 +44,7 @@ use crate::session::{
     QuarantinePurgeConfirmation, ThumbnailInput, UnlockedVault,
 };
 use crate::storage::bundle::FolderBundleSource;
+use zeroize::Zeroizing;
 
 const PHASE1_FIXTURE: &str = include_str!("../tests/fixtures/phase1/vectors.txt");
 const PHASE2_FIXTURE: &str = include_str!("../tests/fixtures/phase2/vectors.txt");
@@ -664,7 +665,7 @@ fn read_only_header_refuses_all_mutations_but_reads_exports_and_verifies() {
 
     let manifest = empty_manifest();
     let cbor = manifest_to_cbor_bytes(&manifest).unwrap();
-    let sealed = seal_manifest_file(&cbor, &vault_id, &master_key).unwrap();
+    let sealed = seal_manifest_file(Zeroizing::new(cbor), &vault_id, &master_key).unwrap();
     fs::write(vault_dir.join("header.drg"), header.to_bytes().unwrap()).unwrap();
     fs::write(vault_dir.join("manifest.drg"), &sealed).unwrap();
 
@@ -1548,7 +1549,7 @@ fn write_bench_vault(
     fs::create_dir_all(vault_dir.join("blobs")).unwrap();
     fs::write(vault_dir.join("header.drg"), header_bytes).unwrap();
     let cbor = manifest_to_cbor_bytes(manifest).unwrap();
-    let sealed = seal_manifest_file(&cbor, vault_id, master_key).unwrap();
+    let sealed = seal_manifest_file(Zeroizing::new(cbor), vault_id, master_key).unwrap();
     fs::write(vault_dir.join("manifest.drg"), sealed).unwrap();
     vault_dir
 }

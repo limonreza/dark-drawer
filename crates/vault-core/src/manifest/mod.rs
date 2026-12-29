@@ -4,6 +4,8 @@
 //! (`FORMAT.md` section 6).
 
 pub mod cbor;
+#[cfg(any(test, feature = "reference-decoder"))]
+pub mod cbor_reference;
 pub mod envelope;
 pub mod naming;
 pub mod schema;

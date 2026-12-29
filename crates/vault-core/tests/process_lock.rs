@@ -11,6 +11,7 @@ use vault_core::cancel::CancellationToken;
 use vault_core::manifest::schema::Manifest;
 use vault_core::manifest::{manifest_to_cbor_bytes, seal_manifest_file};
 use vault_core::session::{Credential, UnlockedVault};
+use zeroize::Zeroizing;
 
 const PHASE1_FIXTURE: &str = include_str!("fixtures/phase1/vectors.txt");
 
@@ -45,7 +46,7 @@ fn write_fixture_vault(root: &Path) -> std::path::PathBuf {
         items: Vec::new(),
     };
     let cbor = manifest_to_cbor_bytes(&manifest).unwrap();
-    let sealed = seal_manifest_file(&cbor, &vault_id, &master_key).unwrap();
+    let sealed = seal_manifest_file(Zeroizing::new(cbor), &vault_id, &master_key).unwrap();
     fs::write(vault_dir.join("header.drg"), header).unwrap();
     fs::write(vault_dir.join("manifest.drg"), sealed).unwrap();
     vault_dir

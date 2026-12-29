@@ -30,9 +30,7 @@ use crate::limits::{
     MAX_MANIFEST_BYTES, MAX_THUMBNAIL_PLAINTEXT, NONCE_BYTES,
 };
 use crate::manifest::cbor::{cbor_to_manifest, manifest_to_cbor_bytes};
-use crate::manifest::envelope::{
-    open_manifest_file, seal_manifest_file, validate_manifest_framing,
-};
+use crate::manifest::envelope::{open_manifest_file, seal_manifest_file};
 use crate::manifest::naming::{NameKind, allocate_name};
 use crate::manifest::schema::{
     Chunk, Folder, Item, ItemKind, Manifest, ScrubMode, Thumbnail, ThumbnailFormat,
@@ -389,8 +387,9 @@ impl UnlockedVault {
             items: Vec::new(),
         };
         let cbor = Zeroizing::new(manifest_to_cbor_bytes(&manifest)?);
+        let cbor_hash = aead::sha256(cbor.as_slice());
         let vault_id = *header.header().vault_id();
-        let sealed_manifest = seal_manifest_file(&cbor, &vault_id, header.master_key().as_bytes())?;
+        let sealed_manifest = seal_manifest_file(cbor, &vault_id, header.master_key().as_bytes())?;
         let header_bytes = header.header_bytes()?;
 
         let staging = create_staging_dir(parent)?;
@@ -404,7 +403,7 @@ impl UnlockedVault {
                 path,
                 &vault_id,
                 header.master_key(),
-                Some(&manifest),
+                Some(cbor_hash),
                 Some(&sealed_manifest),
             )
         })?;
@@ -419,9 +418,12 @@ impl UnlockedVault {
             Some(&header_bytes),
         )?;
         let staged_manifest = adapter.read_manifest()?;
-        let decoded =
-            authenticate_manifest_bytes(&staged_manifest, &vault_id, header.master_key())?;
-        if decoded != manifest {
+        if staged_manifest != sealed_manifest {
+            return Err(VaultError::MalformedManifest);
+        }
+        let staged_plain =
+            open_manifest_file(&staged_manifest, &vault_id, header.master_key().as_bytes())?;
+        if aead::sha256(staged_plain.as_slice()) != cbor_hash {
             return Err(VaultError::MalformedManifest);
         }
         cancel.check()?;
@@ -465,11 +467,14 @@ impl UnlockedVault {
             Credential::Recovery(recovery) => header.unlock_with_recovery(recovery)?,
         };
         cancel.check()?;
-        let manifest_bytes = adapter.read_manifest()?;
-        cancel.check()?;
         let vault_id = *unlocked.header().vault_id();
-        let manifest =
-            authenticate_manifest_bytes(&manifest_bytes, &vault_id, unlocked.master_key())?;
+        let plaintext = {
+            let manifest_bytes = adapter.read_manifest()?;
+            cancel.check()?;
+            open_manifest_file(&manifest_bytes, &vault_id, unlocked.master_key().as_bytes())?
+        };
+        cancel.check()?;
+        let manifest = cbor_to_manifest(&plaintext)?;
         cancel.check()?;
         Ok(Self::from_parts(adapter, unlocked, manifest))
     }
@@ -601,7 +606,7 @@ impl UnlockedVault {
         ensure_folder_exists(&state.manifest, metadata.folder_id)?;
 
         let (file_id, name, renamed) =
-            allocate_item_identity(&state.manifest, metadata.folder_id, &metadata.name)?;
+            allocate_item_identity(state, metadata.folder_id, &metadata.name, &[])?;
         if state.manifest.items.len() >= APPLICATION_MAX_ITEMS {
             return Err(VaultError::LimitExceeded);
         }
@@ -687,7 +692,9 @@ impl UnlockedVault {
         self.check_token(cancel)?;
 
         let mut committed: Vec<ImportedItem> = Vec::new();
-        let mut working = state.manifest.clone();
+        // New items are accumulated separately and merged into the manifest
+        // only at commit time, avoiding a full manifest clone during import.
+        let mut pending_items: Vec<Item> = Vec::new();
         let mut pending_results: Vec<ImportedItem> = Vec::new();
         let mut pending_ids: Vec<[u8; 16]> = Vec::new();
         let mut pending_bytes: u64 = 0;
@@ -703,7 +710,7 @@ impl UnlockedVault {
             if pending_results.len() >= max_changes
                 && let Err(e) = self.commit_import_batch(
                     state,
-                    &mut working,
+                    &mut pending_items,
                     &mut pending_results,
                     &mut pending_ids,
                     &mut pending_bytes,
@@ -716,22 +723,26 @@ impl UnlockedVault {
             }
 
             let metadata = input.metadata.clone();
-            if let Err(e) = precheck_item(state, &working, &metadata, max_items) {
+            if let Err(e) = precheck_item(state, &pending_items, &metadata, max_items) {
                 return self.finish_import_error(state, e, pending_ids, committed, pending_results);
             }
-            let (file_id, name, renamed) =
-                match allocate_item_identity(&working, metadata.folder_id, &metadata.name) {
-                    Ok(v) => v,
-                    Err(e) => {
-                        return self.finish_import_error(
-                            state,
-                            e,
-                            pending_ids,
-                            committed,
-                            pending_results,
-                        );
-                    }
-                };
+            let (file_id, name, renamed) = match allocate_item_identity(
+                state,
+                metadata.folder_id,
+                &metadata.name,
+                &pending_items,
+            ) {
+                Ok(v) => v,
+                Err(e) => {
+                    return self.finish_import_error(
+                        state,
+                        e,
+                        pending_ids,
+                        committed,
+                        pending_results,
+                    );
+                }
+            };
             let vault_id = *state.header.header().vault_id();
             let mut item_ids: Vec<[u8; 16]> = Vec::new();
             let mut item_bytes: u64 = 0;
@@ -791,7 +802,7 @@ impl UnlockedVault {
                 && (manifest_limit_hit || blob_limit_hit)
                 && let Err(e) = self.commit_import_batch(
                     state,
-                    &mut working,
+                    &mut pending_items,
                     &mut pending_results,
                     &mut pending_ids,
                     &mut pending_bytes,
@@ -805,16 +816,14 @@ impl UnlockedVault {
                 pending_all.extend(item_ids);
                 return self.finish_import_error(state, e, pending_all, committed, pending_results);
             }
-            // `commit_import_batch` resets working to the committed state.
 
-            if let Err(e) = insert_item_sorted(&mut working, item) {
+            if let Err(e) = insert_item_sorted_pending(&mut pending_items, item) {
                 cleanup_blobs(&state.adapter, &state.manifest, &item_ids);
                 let mut pending_all = pending_ids;
                 pending_all.extend(item_ids);
                 return self.finish_import_error(state, e, pending_all, committed, pending_results);
             }
-            let inserted = working
-                .items
+            let inserted = pending_items
                 .iter()
                 .find(|i| i.file_id == file_id)
                 .ok_or(VaultError::MalformedManifest)?;
@@ -834,7 +843,7 @@ impl UnlockedVault {
 
         if let Err(e) = self.commit_import_batch(
             state,
-            &mut working,
+            &mut pending_items,
             &mut pending_results,
             &mut pending_ids,
             &mut pending_bytes,
@@ -854,7 +863,7 @@ impl UnlockedVault {
     fn commit_import_batch(
         &self,
         state: &mut SessionState,
-        working: &mut Manifest,
+        pending_items: &mut Vec<Item>,
         pending_results: &mut Vec<ImportedItem>,
         pending_ids: &mut Vec<[u8; 16]>,
         pending_bytes: &mut u64,
@@ -865,24 +874,124 @@ impl UnlockedVault {
         if pending_results.is_empty() {
             return Ok(());
         }
-        let expected_generation = state
+        let generation = state
             .manifest
             .generation
             .checked_add(1)
             .ok_or(VaultError::MalformedManifest)?;
-        let next = std::mem::replace(working, state.manifest.clone());
-        let result = commit_manifest(state, next, cancel, &self.token);
-        if result.is_ok() || state.manifest.generation == expected_generation {
-            // The batch manifest is durable or its rename landed before a
-            // later sync error; either way its blobs must not be cleaned up.
-            committed.append(pending_results);
-            pending_ids.clear();
-            *pending_bytes = 0;
-            *pending_growth = 0;
-            *working = state.manifest.clone();
-            result
-        } else {
-            result
+        let previous_generation = state.manifest.generation;
+        let pending_file_ids: Vec<[u8; 16]> = pending_results.iter().map(|i| i.file_id).collect();
+        // Take the manifest out of state so its memory is freed while the new
+        // manifest is encoded, sealed and written. It is restored on failure
+        // (with pending items removed) and replaced on success.
+        let mut next = std::mem::replace(
+            &mut state.manifest,
+            Manifest {
+                schema_version: 1,
+                generation: 0,
+                folders: Vec::new(),
+                items: Vec::new(),
+            },
+        );
+        next.generation = generation;
+        // Merge the two sorted item lists in place, avoiding a clone of the
+        // full manifest.
+        let old_items = std::mem::take(&mut next.items);
+        let mut merged = Vec::with_capacity(old_items.len() + pending_items.len());
+        let mut old_iter = old_items.into_iter().peekable();
+        let mut new_iter = pending_items.drain(..).peekable();
+        loop {
+            let take_old = match (old_iter.peek(), new_iter.peek()) {
+                (Some(old), Some(new)) => old.file_id < new.file_id,
+                (Some(_), None) => true,
+                (None, Some(_)) => false,
+                (None, None) => break,
+            };
+            if take_old {
+                if let Some(item) = old_iter.next() {
+                    merged.push(item);
+                }
+            } else if let Some(item) = new_iter.next() {
+                merged.push(item);
+            }
+        }
+        drop(old_iter);
+        drop(new_iter);
+        pending_items.shrink_to_fit();
+        next.items = merged;
+        let cbor = match manifest_to_cbor_bytes(&next) {
+            Ok(cbor) => Zeroizing::new(cbor),
+            Err(e) => {
+                next = restore_manifest_after_failed_batch(
+                    next,
+                    previous_generation,
+                    &pending_file_ids,
+                );
+                state.manifest = next;
+                return Err(e);
+            }
+        };
+        let vault_id = state.header.header().vault_id();
+        let sealed = match seal_manifest_file(cbor, vault_id, state.header.master_key().as_bytes())
+        {
+            Ok(sealed) => sealed,
+            Err(e) => {
+                next = restore_manifest_after_failed_batch(
+                    next,
+                    previous_generation,
+                    &pending_file_ids,
+                );
+                state.manifest = next;
+                return Err(e);
+            }
+        };
+        if self.token.is_cancelled() || cancel.is_cancelled() {
+            next =
+                restore_manifest_after_failed_batch(next, previous_generation, &pending_file_ids);
+            state.manifest = next;
+            return Err(VaultError::Cancelled);
+        }
+        let result = {
+            let adapter = &state.adapter;
+            adapter.write_manifest(&sealed, |path| {
+                let bytes = read_bounded_regular(path, MAX_MANIFEST_BYTES)?;
+                if bytes != sealed {
+                    return Err(VaultError::MalformedManifest);
+                }
+                Ok(())
+            })
+        };
+        match result {
+            Ok(()) => {
+                state.manifest = next;
+                committed.append(pending_results);
+                pending_ids.clear();
+                *pending_bytes = 0;
+                *pending_growth = 0;
+                Ok(())
+            }
+            Err(e) => {
+                // If the rename already made the new manifest visible and only a
+                // later directory fsync failed, update in-memory state so
+                // callers never treat committed blobs as uncommitted.
+                if let Ok(disk) = state.adapter.read_manifest()
+                    && disk == sealed
+                {
+                    committed.append(pending_results);
+                    pending_ids.clear();
+                    *pending_bytes = 0;
+                    *pending_growth = 0;
+                    state.manifest = next;
+                } else {
+                    next = restore_manifest_after_failed_batch(
+                        next,
+                        previous_generation,
+                        &pending_file_ids,
+                    );
+                    state.manifest = next;
+                }
+                Err(e)
+            }
         }
     }
 
@@ -1194,7 +1303,7 @@ impl UnlockedVault {
         let vault_id = *state.header.header().vault_id();
         let manifest_bytes = {
             let cbor = Zeroizing::new(manifest_to_cbor_bytes(&state.manifest)?);
-            seal_manifest_file(&cbor, &vault_id, state.header.master_key().as_bytes())?
+            seal_manifest_file(cbor, &vault_id, state.header.master_key().as_bytes())?
         };
 
         let mut blobs: Vec<([u8; 16], Vec<u8>)> = Vec::new();
@@ -1459,21 +1568,11 @@ fn verify_header_file_at_path_from_bytes(
     header.verify_mac(master)
 }
 
-fn authenticate_manifest_bytes(
-    bytes: &[u8],
-    vault_id: &[u8; 16],
-    master: &MasterKey,
-) -> Result<Manifest> {
-    validate_manifest_framing(bytes)?;
-    let plaintext = open_manifest_file(bytes, vault_id, master.as_bytes())?;
-    cbor_to_manifest(&plaintext)
-}
-
 fn verify_manifest_file_at_path(
     path: &Path,
     vault_id: &[u8; 16],
     master: &MasterKey,
-    expected: Option<&Manifest>,
+    expected_plaintext_hash: Option<[u8; 32]>,
     expected_bytes: Option<&[u8]>,
 ) -> Result<()> {
     let bytes = read_bounded_regular(path, MAX_MANIFEST_BYTES)?;
@@ -1482,11 +1581,13 @@ fn verify_manifest_file_at_path(
     {
         return Err(VaultError::MalformedManifest);
     }
-    let manifest = authenticate_manifest_bytes(&bytes, vault_id, master)?;
-    if let Some(expected) = expected
-        && &manifest != expected
-    {
-        return Err(VaultError::MalformedManifest);
+    let plaintext = open_manifest_file(&bytes, vault_id, master.as_bytes())?;
+    if let Some(expected_hash) = expected_plaintext_hash {
+        if aead::sha256(plaintext.as_slice()) != expected_hash {
+            return Err(VaultError::MalformedManifest);
+        }
+    } else {
+        cbor_to_manifest(&plaintext)?;
     }
     Ok(())
 }
@@ -1506,40 +1607,64 @@ fn commit_manifest(
         .generation
         .checked_add(1)
         .ok_or(VaultError::MalformedManifest)?;
+    // Swap the old manifest out of state before encoding `next`, so the old
+    // manifest's memory is freed while the new manifest is encoded, sealed and
+    // written. It is restored on failure and replaced on success.
+    let old = std::mem::replace(
+        &mut state.manifest,
+        Manifest {
+            schema_version: 1,
+            generation: 0,
+            folders: Vec::new(),
+            items: Vec::new(),
+        },
+    );
     let cbor = Zeroizing::new(manifest_to_cbor_bytes(&next)?);
-    let sealed = {
-        let vault_id = state.header.header().vault_id();
-        seal_manifest_file(&cbor, vault_id, state.header.master_key().as_bytes())?
-    };
+    let vault_id = state.header.header().vault_id();
+    let sealed = seal_manifest_file(cbor, vault_id, state.header.master_key().as_bytes())?;
     if session_token.is_cancelled() || cancel.is_cancelled() {
+        // Restore the old manifest before returning.
+        state.manifest = old;
         return Err(VaultError::Cancelled);
     }
     let result = {
         let adapter = &state.adapter;
-        let vault_id = *state.header.header().vault_id();
-        let key = state.header.master_key();
         adapter.write_manifest(&sealed, |path| {
-            verify_manifest_file_at_path(path, &vault_id, key, Some(&next), Some(&sealed))
+            let bytes = read_bounded_regular(path, MAX_MANIFEST_BYTES)?;
+            if bytes != sealed {
+                return Err(VaultError::MalformedManifest);
+            }
+            Ok(())
         })
     };
     match result {
         Ok(()) => {
             state.manifest = next;
+            drop(old);
+            // Decode and validate the committed manifest from disk now that the
+            // old manifest has been replaced; this avoids holding both the old
+            // manifest and the plaintext decode simultaneously.
+            let disk = state.adapter.read_manifest()?;
+            let plaintext = open_manifest_file(
+                &disk,
+                state.header.header().vault_id(),
+                state.header.master_key().as_bytes(),
+            )?;
+            cbor_to_manifest(&plaintext)?;
             Ok(())
         }
         Err(e) => {
             // If the rename already made the new manifest visible and only a
             // later directory fsync failed, update in-memory state so callers
-            // never treat committed blobs as uncommitted.
+            // never treat committed blobs as uncommitted. Compare sealed bytes
+            // directly to avoid allocating a plaintext buffer here.
             if let Ok(disk) = state.adapter.read_manifest()
-                && let Ok(decoded) = authenticate_manifest_bytes(
-                    &disk,
-                    state.header.header().vault_id(),
-                    state.header.master_key(),
-                )
-                && decoded == next
+                && disk == sealed
             {
                 state.manifest = next;
+                drop(old);
+            } else {
+                state.manifest = old;
             }
             Err(e)
         }
@@ -1601,23 +1726,6 @@ fn unique_id_for(manifest: &Manifest) -> Result<[u8; 16]> {
     Err(VaultError::RandomnessUnavailable)
 }
 
-fn allocate_item_identity(
-    manifest: &Manifest,
-    folder_id: Option<[u8; 16]>,
-    wanted_name: &str,
-) -> Result<([u8; 16], String, bool)> {
-    let occupied: BTreeSet<String> = manifest
-        .items
-        .iter()
-        .filter(|i| i.folder_id == folder_id)
-        .map(|i| i.name.clone())
-        .collect();
-    let name = allocate_name(NameKind::Item, wanted_name, &occupied)?;
-    let renamed = name != wanted_name;
-    let file_id = unique_id_for(manifest)?;
-    Ok((file_id, name, renamed))
-}
-
 fn insert_folder_sorted(manifest: &mut Manifest, folder: Folder) -> Result<()> {
     match manifest
         .folders
@@ -1646,13 +1754,13 @@ fn insert_item_sorted(manifest: &mut Manifest, item: Item) -> Result<()> {
 
 fn precheck_item(
     state: &SessionState,
-    working: &Manifest,
+    pending_items: &[Item],
     metadata: &ItemMetadata,
     max_items: usize,
 ) -> Result<()> {
     let _ = state;
-    ensure_folder_exists(working, metadata.folder_id)?;
-    if working.items.len() >= max_items {
+    ensure_folder_exists(&state.manifest, metadata.folder_id)?;
+    if state.manifest.items.len() + pending_items.len() >= max_items {
         return Err(VaultError::LimitExceeded);
     }
     let chunk_size = metadata.chunk_size.unwrap_or(DEFAULT_CHUNK_SIZE);
@@ -1669,6 +1777,68 @@ fn precheck_item(
     }
     crate::manifest::naming::validate_name(&metadata.name)?;
     Ok(())
+}
+
+fn allocate_item_identity(
+    state: &SessionState,
+    folder_id: Option<[u8; 16]>,
+    wanted_name: &str,
+    pending_items: &[Item],
+) -> Result<([u8; 16], String, bool)> {
+    let occupied: BTreeSet<String> = state
+        .manifest
+        .items
+        .iter()
+        .chain(pending_items.iter())
+        .filter(|i| i.folder_id == folder_id)
+        .map(|i| i.name.clone())
+        .collect();
+    let name = allocate_name(NameKind::Item, wanted_name, &occupied)?;
+    let renamed = name != wanted_name;
+    let file_id = unique_id_for_extended(&state.manifest, pending_items)?;
+    Ok((file_id, name, renamed))
+}
+
+/// Like [`unique_id_for`] but also checks IDs against pending (not yet
+/// committed) items.
+fn unique_id_for_extended(manifest: &Manifest, pending_items: &[Item]) -> Result<[u8; 16]> {
+    for _ in 0..16 {
+        let id = random_id()?;
+        let folder_clash = manifest.folders.iter().any(|f| f.folder_id == id);
+        let item_clash = manifest
+            .items
+            .iter()
+            .chain(pending_items.iter())
+            .any(|i| i.file_id == id);
+        if !folder_clash && !item_clash {
+            return Ok(id);
+        }
+    }
+    Err(VaultError::RandomnessUnavailable)
+}
+
+fn insert_item_sorted_pending(pending_items: &mut Vec<Item>, item: Item) -> Result<()> {
+    match pending_items.binary_search_by(|i| i.file_id.cmp(&item.file_id)) {
+        Ok(_) => Err(VaultError::MalformedManifest),
+        Err(pos) => {
+            pending_items.insert(pos, item);
+            Ok(())
+        }
+    }
+}
+
+fn restore_manifest_after_failed_batch(
+    mut manifest: Manifest,
+    generation: u64,
+    pending_file_ids: &[[u8; 16]],
+) -> Manifest {
+    for id in pending_file_ids {
+        if let Ok(pos) = manifest.items.binary_search_by(|i| i.file_id.cmp(id)) {
+            manifest.items.remove(pos);
+        }
+    }
+    manifest.generation = generation;
+    manifest
 }
 
 #[allow(clippy::too_many_arguments)]
