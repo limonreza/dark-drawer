@@ -694,7 +694,7 @@ fn parse_id(value: &str) -> CliResult<[u8; 16]> {
         return Err("ID must be exactly 32 hexadecimal characters".to_string());
     }
     let mut out = [0u8; 16];
-    for (index, pair) in bytes.chunks_exact(2).enumerate() {
+    for (index, pair) in bytes.as_chunks::<2>().0.iter().enumerate() {
         let high = hex_digit(pair[0])
             .ok_or_else(|| "ID must contain only hexadecimal characters".to_string())?;
         let low = hex_digit(pair[1])

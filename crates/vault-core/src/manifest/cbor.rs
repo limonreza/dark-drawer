@@ -7,6 +7,7 @@
 //! trailing bytes as it goes. Encoding writes canonical CBOR directly into a
 //! pre-sized buffer. Neither path builds a generic CBOR value tree.
 
+use crate::crypto::keys::ThumbKey;
 use crate::error::{Result, VaultError};
 use crate::limits::{
     MAX_CBOR_DEPTH, MAX_CHUNKS_PER_ITEM, MAX_FOLDERS, MAX_ITEMS, MAX_THUMBNAIL_PLAINTEXT,
@@ -152,7 +153,7 @@ fn thumbnail_len(thumb: &Thumbnail) -> Result<usize> {
     total = add(total, prefix_len(5))?;
     total = add(total, bytes_len(&thumb.blob_sha256)?)?;
     total = add(total, prefix_len(6))?;
-    total = add(total, bytes_len(&thumb.key)?)?;
+    total = add(total, bytes_len(thumb.key.as_bytes())?)?;
     Ok(total)
 }
 
@@ -305,7 +306,7 @@ fn put_thumbnail(out: &mut Vec<u8>, thumb: &Thumbnail) {
     put_uint(out, 5);
     put_bytes(out, &thumb.blob_sha256);
     put_uint(out, 6);
-    put_bytes(out, &thumb.key);
+    put_bytes(out, thumb.key.as_bytes());
 }
 
 fn put_opt_thumbnail(out: &mut Vec<u8>, thumb: &Option<Thumbnail>) {
@@ -674,7 +675,8 @@ impl<'a> Decoder<'a> {
         self.read_expected_uint(5)?;
         let blob_sha256 = self.read_fixed::<32>()?;
         self.read_expected_uint(6)?;
-        let key = self.read_fixed::<32>()?;
+        let key_bytes = zeroize::Zeroizing::new(self.read_fixed::<32>()?);
+        let key = ThumbKey::from_bytes(&key_bytes);
         Ok(Some(Thumbnail {
             blob_id,
             format,

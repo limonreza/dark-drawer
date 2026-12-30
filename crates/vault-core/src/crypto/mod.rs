@@ -9,4 +9,4 @@ pub mod keys;
 pub mod random;
 pub mod recovery;
 
-pub use keys::{FileKey, MasterKey};
+pub use keys::{FileKey, MasterKey, ThumbKey};

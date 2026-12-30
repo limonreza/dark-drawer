@@ -15,9 +15,9 @@ Status: **Phase 2 implementation and hardening** (evolved from the Phase 0 recor
 
 ```text
 Durgo/
-├── Cargo.toml                     workspace, edition 2024, resolver 3, rust-version = 1.95
+├── Cargo.toml                     workspace, edition 2024, resolver 3, rust-version = 1.100
 ├── Cargo.lock                     committed; exact direct versions pinned in manifests
-├── rust-toolchain.toml            1.95.0 with rustfmt and clippy
+├── rust-toolchain.toml            1.100.1 with rustfmt and clippy
 ├── rustfmt.toml
 ├── deny.toml                      licenses, sources, advisories, duplicate policy
 ├── branding.toml                  only place DISPLAY_NAME/PACKAGE_ID/BUNDLE_ID/KEYRING_SERVICE live
@@ -233,9 +233,9 @@ keyring_service = "com.example.durgo"  # OS keychain service name, if/when used
 - `DISPLAY_NAME`, `PACKAGE_ID`, `BUNDLE_ID`, `KEYRING_SERVICE` never appear in `FORMAT.md` bytes, domain strings, magic values, blob filenames or bundle names. The format remains valid if branding changes.
 - The format's magic is always `DRGV1`, object/part names use `drgv1-...`, and domain strings start with `drgv1/`.
 
-## 10. Dependency inventory (checked 2026-12-26)
+## 10. Dependency inventory (checked 2026-12-30)
 
-Versions are the current stable releases found on crates.io on 2026-12-26. Direct dependencies are intended to be pinned exactly in `Cargo.toml` for the phase in which they are introduced, with `Cargo.lock` committed. Licenses and MSRVs below are the published crate metadata; `cargo deny` will re-check the resolved graph. Workspace MSRV is **Rust 1.95**, driven by `exifkit 0.3.0`.
+Versions are the current stable releases found on crates.io on 2026-12-30. Direct dependencies are intended to be pinned exactly in `Cargo.toml` for the phase in which they are introduced, with `Cargo.lock` committed. Licenses and MSRVs below are the published crate metadata; `cargo deny` will re-check the resolved graph. Workspace MSRV is **Rust 1.100**.
 
 ### 10.1 `vault-core` (Phases 1–2)
 
@@ -340,7 +340,7 @@ Accepted review decisions (2026-12-26):
 2. **HEIC/HEIF/AVIF are Mode B only in v1**, with a dedicated location-data warning and explicit user consent. `exifkit`'s HEIF feature and the proposed HEIF guard are not used.
 3. **FLAC Mode A is disabled in v1**; `flac-codec` is not adopted. FLAC is Mode B only.
 4. **`bip39 3.0.0` with `zeroize`** is accepted; its unzeroized parser-stack temporaries are a documented limitation (`THREAT_MODEL.md` section 6).
-5. **Workspace MSRV is Rust 1.95** (driven by `exifkit 0.3.0`).
+5. **Workspace MSRV is Rust 1.100.**
 6. **Thumbnails come from native shells** in memory; the core encrypts the supplied JPEG/PNG/WebP bytes. `thumbnail: null` is valid, and Phases 1–2/CLI may leave it null.
 7. **`exifkit 0.3.0` is provisionally approved** for JPEG/PNG/WebP Mode A only. Before Phase 3 begins, compare alternatives and test against real phone camera files (with permission and without committing personal media); record the result in an ADR. Final approval is a Phase 3 entry condition.
 8. **Recovery key alone can set a new passphrase** by a header-only rewrite (replaces the passphrase slot, keeps the recovery slot); old copies/bundles still accept the old passphrase.
@@ -357,6 +357,6 @@ Still pending from Phase 0:
 1. **`FORMAT.md` and format-dependent proposals are approved for Phase 1:** D6, D7 and D9 were approved on 2026-12-26 and are expected to freeze at the end of Phase 2. Any change requires an ADR and regenerated affected vectors.
 2. **Media docs review:** confirm the ISO-BMFF in-place zeroing design and the documented residual leakage in `docs/MEDIA_SCRUBBING.md` sections 5.2–5.5 and 6.2.
 3. **Branding and security contact:** real values for `branding.toml` (display name, Android package ID, Apple bundle ID, keyring service) are needed before Phase 1/5, and the private vulnerability-reporting channel for `SECURITY.md` is needed before publishing the repository.
-4. **Rust toolchain:** Rust 1.95 and `cargo-deny` are required for all Phase 1 gates and are installed for local verification.
+4. **Rust toolchain:** Rust 1.100.1 and `cargo-deny` are required for all Phase 1 gates and are installed for local verification.
 5. **50,000-item and 150,000-item benchmarks:** initial baseline and provisional CI budgets are recorded in ADR 0024; confirm the reference/CI machine and validate budgets before Phase 2 freeze (D22/D24). The application cap remains 50,000 until then.
 6. **Format freeze:** v1 format should not be declared frozen until Phase 2's negative tests, crash tests and fuzzing pass. Early v1 drafts may change only with updated `FORMAT.md`, ADRs and regenerated golden vectors.

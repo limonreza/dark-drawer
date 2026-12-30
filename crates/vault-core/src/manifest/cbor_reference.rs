@@ -7,6 +7,7 @@
 //! integer keys in ascending order and serializes through `ciborium`. A
 //! byte-for-byte round-trip check rejects any non-canonical encoding.
 
+use crate::crypto::keys::ThumbKey;
 use crate::error::{Result, VaultError};
 use crate::limits::MAX_CBOR_DEPTH;
 use crate::manifest::schema::{
@@ -14,6 +15,7 @@ use crate::manifest::schema::{
 };
 use ciborium::value::Integer;
 use ciborium::{Value, de, ser};
+use zeroize::Zeroizing;
 
 /// Decode and validate a manifest CBOR byte string.
 ///
@@ -195,7 +197,7 @@ fn option_thumbnail_value(thumb: &Option<Thumbnail>) -> Result<Value> {
             (int_value(3), int_value(t.plaintext_len)),
             (int_value(4), int_value(t.ciphertext_len)),
             (int_value(5), bytes_value(&t.blob_sha256)),
-            (int_value(6), bytes_value(&t.key)),
+            (int_value(6), bytes_value(t.key.as_bytes())),
         ])),
         None => Ok(Value::Null),
     }
@@ -422,7 +424,7 @@ fn value_to_thumbnail(map: &[(Value, Value)]) -> Result<Thumbnail> {
     let mut plaintext_len: Option<u64> = None;
     let mut ciphertext_len: Option<u64> = None;
     let mut blob_sha256: Option<[u8; 32]> = None;
-    let mut thumb_key: Option<[u8; 32]> = None;
+    let mut thumb_key: Option<ThumbKey> = None;
     for (mk, (_map_key, map_value)) in keys.iter().zip(map.iter()) {
         match mk {
             1 => blob_id = Some(req_bytes(map_value)?),
@@ -430,7 +432,10 @@ fn value_to_thumbnail(map: &[(Value, Value)]) -> Result<Thumbnail> {
             3 => plaintext_len = Some(req_u64(map_value)?),
             4 => ciphertext_len = Some(req_u64(map_value)?),
             5 => blob_sha256 = Some(req_bytes::<32>(map_value)?),
-            6 => thumb_key = Some(req_bytes::<32>(map_value)?),
+            6 => {
+                let bytes = Zeroizing::new(req_bytes::<32>(map_value)?);
+                thumb_key = Some(ThumbKey::from_bytes(&bytes));
+            }
             _ => return Err(VaultError::MalformedManifest),
         }
     }

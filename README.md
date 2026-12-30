@@ -14,7 +14,7 @@ This repository is in **Phase 1** implementation. `crates/vault-core` currently 
 
 ## Build and gates
 
-Use the pinned Rust 1.95 toolchain (`rust-toolchain.toml`). All four gates must pass:
+Use the pinned Rust 1.100.1 toolchain (`rust-toolchain.toml`). All four gates must pass:
 
 ```sh
 cargo fmt --check

@@ -21,7 +21,7 @@ use crate::cancel::CancellationToken;
 use crate::crypto::aad::thumbnail_aad;
 use crate::crypto::aead;
 use crate::crypto::random::{random_bytes, random_id};
-use crate::crypto::{FileKey, MasterKey};
+use crate::crypto::{FileKey, MasterKey, ThumbKey};
 use crate::error::{Result, VaultError};
 use crate::format::chunk::{chunk_final_flag, chunk_plaintext_len, open_chunk, seal_chunk};
 use crate::format::header::{Header, HeaderCredential, UnlockedHeader, create_vault_header};
@@ -1218,7 +1218,7 @@ impl UnlockedVault {
             let expected_blob_len =
                 usize::try_from(expected_blob_len_u64).map_err(|_| VaultError::MalformedChunk)?;
             let blob = state.adapter.get_chunk(&chunk.blob_id, expected_blob_len)?;
-            let file_key = FileKey::from_bytes(item.file_key);
+            let file_key = FileKey::from_bytes(&item.file_key);
             let plain = open_chunk(
                 &vault_id,
                 &item.file_id,
@@ -2034,9 +2034,9 @@ fn seal_thumbnail_blob(
         u32::try_from(input.plaintext.len()).map_err(|_| VaultError::MalformedChunk)?;
     let format_byte = input.format as u8;
     let aad = thumbnail_aad(vault_id, file_id, plaintext_len_u32, format_byte)?;
-    let key = random_bytes::<32>()?;
+    let key = ThumbKey::generate()?;
     let nonce = random_bytes::<NONCE_BYTES>()?;
-    let ciphertext = aead::seal(&key, &nonce, &input.plaintext, &aad)?;
+    let ciphertext = aead::seal(key.as_bytes(), &nonce, &input.plaintext, &aad)?;
     let ciphertext_len = u64::try_from(ciphertext.len()).map_err(|_| VaultError::LimitExceeded)?;
     let expected_ct = u64::try_from(input.plaintext.len())
         .map_err(|_| VaultError::LimitExceeded)?
@@ -2089,7 +2089,7 @@ pub(crate) fn open_thumbnail_blob(
     let plaintext_len_u32 =
         u32::try_from(thumb.plaintext_len).map_err(|_| VaultError::MalformedChunk)?;
     let aad = thumbnail_aad(vault_id, file_id, plaintext_len_u32, thumb.format as u8)?;
-    let plaintext = aead::open(&thumb.key, &nonce, ciphertext, &aad)?;
+    let plaintext = aead::open(thumb.key.as_bytes(), &nonce, ciphertext, &aad)?;
     if plaintext.len() as u64 != thumb.plaintext_len {
         return Err(VaultError::MalformedChunk);
     }

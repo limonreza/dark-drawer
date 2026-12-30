@@ -367,7 +367,7 @@ fn build_fixture() -> BTreeMap<String, String> {
     put(&mut f, "chunk.nonce", chunk_nonce());
     put(&mut f, "chunk.blob_id", chunk_blob_id());
     put_text(&mut f, "chunk.size", MIN_CHUNK_SIZE);
-    let key = FileKey::from_bytes(chunk_file_key());
+    let key = FileKey::from_bytes(&chunk_file_key());
     for case in chunk_cases() {
         let plaintext_len = chunk_plaintext_len(case.size, MIN_CHUNK_SIZE, case.index).unwrap();
         let plaintext = chunk_plaintext(plaintext_len as usize);
@@ -746,12 +746,19 @@ fn golden_slots_unwrap_independently() {
     );
     assert!(!format!("{:?}", via_pass).contains("10 11"));
     assert_eq!(
-        format!("{:?}", MasterKey::from_bytes(expected_master)),
+        format!("{:?}", MasterKey::from_bytes(&expected_master)),
         "MasterKey([REDACTED])"
     );
     assert_eq!(
-        format!("{:?}", FileKey::from_bytes([0x55; 32])),
+        format!("{:?}", FileKey::from_bytes(&[0x55; 32])),
         "FileKey([REDACTED])"
+    );
+    assert_eq!(
+        format!(
+            "{:?}",
+            crate::crypto::keys::ThumbKey::from_bytes(&[0x66; 32])
+        ),
+        "ThumbKey([REDACTED])"
     );
 }
 
@@ -889,7 +896,7 @@ fn golden_wrong_credentials_and_altered_slots() {
     // Removed, missing or duplicate required slot types are malformed.
     let pass_slot = parse_slot_for_test(&bytes(&f, "header.pass_slot")).unwrap();
     let recovery_slot = parse_slot_for_test(&bytes(&f, "header.recovery_slot")).unwrap();
-    let key = MasterKey::from_bytes(master_key());
+    let key = MasterKey::from_bytes(&master_key());
     let only_pass = header_from_slots_for_test(vault_id(), &key, vec![pass_slot.clone()])
         .unwrap()
         .to_bytes()
@@ -950,7 +957,7 @@ fn unsupported_slots_are_disabled_and_make_vault_read_only() {
     let pass_slot_bytes = bytes(&f, "header.pass_slot");
     let recovery_slot_bytes = bytes(&f, "header.recovery_slot");
     let mnemonic = text(&f, "header.recovery_mnemonic");
-    let key = MasterKey::from_bytes(master_key());
+    let key = MasterKey::from_bytes(&master_key());
 
     // Disabled passphrase slot: unknown KDF id, still exactly one passphrase
     // slot type and one recovery slot type.
@@ -1552,7 +1559,7 @@ fn chunk_plaintext_layout_boundaries() {
     );
     assert!(chunk_count_for_size(MAX_CHUNKS_PER_ITEM * MIN_CHUNK_SIZE, MIN_CHUNK_SIZE).is_ok());
     // A zero-length chunk cannot be sealed.
-    let key = FileKey::from_bytes(chunk_file_key());
+    let key = FileKey::from_bytes(&chunk_file_key());
     assert_eq!(
         seal_chunk_with_nonce(
             &chunk_vault_id(),
@@ -1578,7 +1585,7 @@ fn chunk_golden_vectors_and_tamper_matrix() {
     assert_eq!(array::<32>(&f, "chunk.file_key"), chunk_file_key());
     assert_eq!(array::<24>(&f, "chunk.nonce"), chunk_nonce());
     assert_eq!(array::<16>(&f, "chunk.blob_id"), chunk_blob_id());
-    let key = FileKey::from_bytes(chunk_file_key());
+    let key = FileKey::from_bytes(&chunk_file_key());
     let cases = chunk_cases();
     for case in cases {
         let prefix = format!("chunk.{}", case.name);
@@ -1779,7 +1786,7 @@ fn chunk_golden_vectors_and_tamper_matrix() {
             );
         }
         let corrupted_hash = aead::sha256(&sealed.blob);
-        let other_key = FileKey::from_bytes(seq::<32>(0x21));
+        let other_key = FileKey::from_bytes(&seq::<32>(0x21));
         assert_eq!(
             open_chunk(
                 &chunk_vault_id(),

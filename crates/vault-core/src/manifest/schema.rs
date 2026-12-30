@@ -10,6 +10,7 @@ use std::collections::BTreeSet;
 
 use zeroize::Zeroize;
 
+use crate::crypto::keys::ThumbKey;
 use crate::error::VaultError;
 use crate::limits::{MAX_CHUNK_SIZE, MAX_FOLDER_DEPTH, MAX_FOLDERS, MAX_ITEMS, MIN_CHUNK_SIZE};
 
@@ -159,7 +160,7 @@ impl TryFrom<u64> for ThumbnailFormat {
 }
 
 /// A thumbnail reference.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Thumbnail {
     /// Globally unique across every chunk and thumbnail.
     pub blob_id: [u8; 16],
@@ -172,12 +173,19 @@ pub struct Thumbnail {
     /// SHA-256 of the whole thumbnail blob.
     pub blob_sha256: [u8; 32],
     /// Random 256-bit ThumbKey; unique to this thumbnail.
-    pub key: [u8; 32],
+    pub key: ThumbKey,
 }
 
-impl Drop for Thumbnail {
-    fn drop(&mut self) {
-        self.key.zeroize();
+impl core::fmt::Debug for Thumbnail {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Thumbnail")
+            .field("blob_id", &self.blob_id)
+            .field("format", &self.format)
+            .field("plaintext_len", &self.plaintext_len)
+            .field("ciphertext_len", &self.ciphertext_len)
+            .field("blob_sha256", &self.blob_sha256)
+            .field("key", &"[REDACTED]")
+            .finish()
     }
 }
 
@@ -353,7 +361,7 @@ impl Manifest {
                 if thumb.ciphertext_len != expected_ct {
                     return Err(VaultError::MalformedManifest);
                 }
-                if !keys.insert(thumb.key) {
+                if !keys.insert(*thumb.key.as_bytes()) {
                     return Err(VaultError::MalformedManifest);
                 }
                 if !blob_ids.insert(thumb.blob_id) {

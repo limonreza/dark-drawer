@@ -187,7 +187,7 @@ impl ManifestBlobRef<'_> {
             Self::Chunk { item, index, chunk } => {
                 let plaintext_len = chunk_plaintext_len(item.size, item.chunk_size, *index)?;
                 let final_flag = chunk_final_flag(item.size, item.chunk_size, *index)?;
-                let file_key = FileKey::from_bytes(item.file_key);
+                let file_key = FileKey::from_bytes(&item.file_key);
                 let plain = open_chunk(
                     vault_id,
                     &item.file_id,

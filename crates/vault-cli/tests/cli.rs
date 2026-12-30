@@ -451,3 +451,253 @@ fn cli_credential_rotation_and_recovery_flows() {
     );
     run_ok(&["list", vault_s], &format!("{PASS5}\n"));
 }
+
+fn item_id_by_name(list: &str, name: &str) -> String {
+    list.lines()
+        .find(|line| {
+            line.starts_with("item ")
+                && line
+                    .split_whitespace()
+                    .any(|token| token == format!("name={name}"))
+        })
+        .and_then(|line| line.split_whitespace().nth(1))
+        .unwrap()
+        .to_string()
+}
+
+fn sha256(data: &[u8]) -> [u8; 32] {
+    vault_core::crypto::aead::sha256(data)
+}
+
+#[test]
+fn cli_exports_and_imports_all_bundle_kinds_and_negative_cases() {
+    let dir = tempdir();
+    let vault = dir.path().join("vault-source");
+    let vault_s = path_str(&vault);
+
+    let (mnemonic, _) = run_with_recovery(&["create", vault_s], PASS1, true);
+
+    // Build deterministic test files: empty, small, and more than one default
+    // 4 MiB chunk.
+    let empty_data: &[u8] = &[];
+    let mut small_data = Vec::with_capacity(1024);
+    for i in 0..1024u32 {
+        small_data.push((i.wrapping_mul(31) & 0xff) as u8);
+    }
+    let large_len = 4 * 1024 * 1024 + 12_345;
+    let mut large_data = Vec::with_capacity(large_len);
+    for i in 0..large_len {
+        large_data.push((i.wrapping_mul(17).wrapping_add(i >> 8) & 0xff) as u8);
+    }
+    let originals: [(&str, &[u8]); 3] = [
+        ("empty.bin", empty_data),
+        ("small.bin", &small_data),
+        ("large.bin", &large_data),
+    ];
+    let mut source_paths = Vec::new();
+    for (name, data) in originals {
+        let path = dir.path().join(name);
+        write_file(&path, data);
+        source_paths.push(path);
+    }
+    let import_args = vec![
+        "import",
+        vault_s,
+        path_str(&source_paths[0]),
+        path_str(&source_paths[1]),
+        path_str(&source_paths[2]),
+    ];
+    let imported = run_ok(&import_args, &format!("{PASS1}\n"));
+    assert!(imported.contains("name=empty.bin"));
+    assert!(imported.contains("name=small.bin"));
+    assert!(imported.contains("name=large.bin"));
+    assert!(imported.contains("size=0 chunks=0"));
+    assert!(imported.contains("size=1024 chunks=1"));
+    assert!(imported.contains(&format!("size={large_len} chunks=2")));
+
+    let original_list = run_ok(&["list", vault_s], &format!("{PASS1}\n"));
+    assert!(original_list.contains("name=empty.bin"));
+    assert!(original_list.contains("name=small.bin"));
+    assert!(original_list.contains("name=large.bin"));
+
+    // Wrong passphrase is rejected.
+    let wrong_pass = run_err(
+        &["list", vault_s],
+        "this is definitely not the right passphrase\n",
+    );
+    assert!(wrong_pass.contains("wrong") || wrong_pass.contains("damaged"));
+
+    // Export folder, single-file archive and split-parts bundles.
+    let folder_bundle = dir.path().join("bundle-folder");
+    let archive_bundle = dir.path().join("bundle.drg");
+    let parts_bundle = dir.path().join("bundle-parts");
+    let folder_out = run_ok(
+        &[
+            "export-bundle",
+            vault_s,
+            path_str(&folder_bundle),
+            "--format",
+            "folder",
+        ],
+        &format!("{PASS1}\n"),
+    );
+    assert!(folder_out.contains("exported folder bundle"));
+    let archive_out = run_ok(
+        &[
+            "export-bundle",
+            vault_s,
+            path_str(&archive_bundle),
+            "--format",
+            "archive",
+        ],
+        &format!("{PASS1}\n"),
+    );
+    assert!(archive_out.contains("exported archive bundle"));
+    let parts_out = run_ok(
+        &[
+            "export-bundle",
+            vault_s,
+            path_str(&parts_bundle),
+            "--format",
+            "parts",
+            "--part-size",
+            "1048576",
+        ],
+        &format!("{PASS1}\n"),
+    );
+    assert!(parts_out.contains("exported parts bundle"));
+
+    let mut part_paths: Vec<_> = fs::read_dir(&parts_bundle)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    part_paths.sort();
+    assert!(
+        part_paths.len() > 1,
+        "split bundle should have more than one part"
+    );
+
+    // Recovery reset changes the source vault credential.
+    run_ok(
+        &["reset-passphrase", vault_s],
+        &format!("{mnemonic}\n{PASS2}\n{PASS2}\n"),
+    );
+    assert!(
+        !run(&["list", vault_s], &format!("{PASS1}\n"))
+            .status
+            .success()
+    );
+    run_ok(&["list", vault_s], &format!("{PASS2}\n"));
+
+    // Delete the source vault. All imported data now comes from the bundles.
+    fs::remove_dir_all(&vault).unwrap();
+    assert!(!vault.exists());
+
+    // Import each bundle with the original credential recorded in its header
+    // and verify every item by exported SHA-256.
+    let bundle_cases: Vec<(&str, Vec<String>)> = vec![
+        (
+            "folder",
+            vec!["--path".to_string(), path_str(&folder_bundle).to_string()],
+        ),
+        (
+            "archive",
+            vec!["--path".to_string(), path_str(&archive_bundle).to_string()],
+        ),
+        ("parts", {
+            let mut args = vec!["--parts".to_string()];
+            args.extend(part_paths.iter().map(|p| path_str(p).to_string()));
+            args
+        }),
+    ];
+    for (label, selection) in bundle_cases {
+        let imported_vault = dir.path().join(format!("vault-from-{label}"));
+        let mut args = vec![
+            "import-bundle".to_string(),
+            path_str(&imported_vault).to_string(),
+        ];
+        args.extend(selection);
+        let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        let import_out = run_ok(&arg_refs, &format!("{PASS1}\n"));
+        assert!(
+            import_out.contains("items=3"),
+            "bundle {label}: {import_out}"
+        );
+
+        let list = run_ok(&["list", path_str(&imported_vault)], &format!("{PASS1}\n"));
+        let verify = run_ok(
+            &["verify-vault", path_str(&imported_vault)],
+            &format!("{PASS1}\n"),
+        );
+        assert!(
+            verify.contains("items=3 chunks=3"),
+            "bundle {label}: {verify}"
+        );
+
+        for (name, expected) in originals {
+            let item_id = item_id_by_name(&list, name);
+            let exported_path = dir.path().join(format!("out-{label}-{name}"));
+            run_ok(
+                &[
+                    "export-item",
+                    path_str(&imported_vault),
+                    &item_id,
+                    path_str(&exported_path),
+                ],
+                &format!("{PASS1}\n"),
+            );
+            let exported = fs::read(&exported_path).unwrap();
+            assert_eq!(
+                sha256(&exported),
+                sha256(expected),
+                "sha mismatch for {name} from {label} bundle"
+            );
+        }
+    }
+
+    // Missing part: omitting a middle part must fail import.
+    let missing_part_vault = dir.path().join("vault-missing-part");
+    let mut missing_args = vec![
+        "import-bundle".to_string(),
+        path_str(&missing_part_vault).to_string(),
+        "--parts".to_string(),
+    ];
+    for (index, path) in part_paths.iter().enumerate() {
+        if index == part_paths.len() / 2 {
+            continue;
+        }
+        missing_args.push(path_str(path).to_string());
+    }
+    let missing_refs: Vec<&str> = missing_args.iter().map(String::as_str).collect();
+    let _ = run_err(&missing_refs, &format!("{PASS1}\n"));
+
+    // Damaged part: flip one payload byte in a copy of a middle part.
+    let damaged_parts_dir = dir.path().join("damaged-parts");
+    fs::create_dir(&damaged_parts_dir).unwrap();
+    let damaged_index = part_paths.len() / 2;
+    let mut damaged_part_paths = Vec::new();
+    for (index, path) in part_paths.iter().enumerate() {
+        let target = damaged_parts_dir.join(path.file_name().unwrap());
+        let mut bytes = fs::read(path).unwrap();
+        if index == damaged_index {
+            let midpoint = bytes.len() / 2;
+            bytes[midpoint] ^= 0xff;
+        }
+        fs::write(&target, &bytes).unwrap();
+        damaged_part_paths.push(target);
+    }
+    let damaged_vault = dir.path().join("vault-damaged-part");
+    let mut damaged_args = vec![
+        "import-bundle".to_string(),
+        path_str(&damaged_vault).to_string(),
+        "--parts".to_string(),
+    ];
+    damaged_args.extend(damaged_part_paths.iter().map(|p| path_str(p).to_string()));
+    let damaged_refs: Vec<&str> = damaged_args.iter().map(String::as_str).collect();
+    let _ = run_err(&damaged_refs, &format!("{PASS1}\n"));
+
+    let mut damaged_verify_args = vec!["verify-bundle".to_string(), "--parts".to_string()];
+    damaged_verify_args.extend(damaged_part_paths.iter().map(|p| path_str(p).to_string()));
+    let damaged_verify_refs: Vec<&str> = damaged_verify_args.iter().map(String::as_str).collect();
+    let _ = run_err(&damaged_verify_refs, &format!("{PASS1}\n"));
+}

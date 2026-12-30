@@ -820,7 +820,7 @@ fn parse_lower_hex_16(stem: &str) -> Option<[u8; 16]> {
     }
     let bytes = stem.as_bytes();
     let mut out = [0u8; 16];
-    for (i, chunk) in bytes.chunks_exact(2).enumerate() {
+    for (i, chunk) in bytes.as_chunks::<2>().0.iter().enumerate() {
         let hi = lower_hex_val(chunk[0])?;
         let lo = lower_hex_val(chunk[1])?;
         out[i] = (hi << 4) | lo;

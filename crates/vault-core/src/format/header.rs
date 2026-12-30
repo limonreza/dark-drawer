@@ -581,7 +581,7 @@ impl Header {
                 .try_into()
                 .map_err(|_| VaultError::WrongCredentialOrDamagedHeader)?,
         );
-        let master_key = MasterKey::from_bytes(*key_bytes);
+        let master_key = MasterKey::from_bytes(&key_bytes);
         self.verify_mac(&master_key)?;
         let read_only = self.has_disabled_slots();
         Ok(UnlockedHeader {
@@ -1025,7 +1025,7 @@ pub(crate) fn create_vault_header_deterministic(
     recovery_material: ([u8; 16], [u8; 16], [u8; 24], [u8; 32]),
     confirm: impl FnOnce(&str) -> bool,
 ) -> Result<UnlockedHeader> {
-    let master_key = MasterKey::from_bytes(master_key);
+    let master_key = MasterKey::from_bytes(&master_key);
     create_vault_header_with_material(
         vault_id,
         master_key,
@@ -1115,7 +1115,7 @@ pub(crate) fn parse_slot_for_test(bytes: &[u8]) -> Result<Slot> {
 
 #[cfg(test)]
 pub(crate) fn verify_header_mac_with_key(header: &Header, master_key: [u8; 32]) -> Result<()> {
-    header.verify_mac(&MasterKey::from_bytes(master_key))
+    header.verify_mac(&MasterKey::from_bytes(&master_key))
 }
 
 #[cfg(test)]

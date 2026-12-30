@@ -150,7 +150,7 @@ fn small_manifest() -> Manifest {
                     plaintext_len: 10,
                     ciphertext_len: 10 + TAG_BYTES as u64,
                     blob_sha256: [0xa2; 32],
-                    key: [0x42; 32],
+                    key: crate::crypto::keys::ThumbKey::from_bytes(&[0x42; 32]),
                 }),
             },
             Item {
@@ -330,7 +330,7 @@ fn golden_phase2_vectors_match_committed_fixture() {
     let actual = phase2_map();
     assert_eq!(actual, expected);
 
-    let master_key = MasterKey::from_bytes(GOLDEN_MASTER_KEY);
+    let master_key = MasterKey::from_bytes(&GOLDEN_MASTER_KEY);
     let empty_cbor = from_hex(&actual["manifest.empty.cbor"]);
     let empty_drg = from_hex(&actual["manifest.empty.drg"]);
     assert_eq!(empty_cbor, empty_manifest_cbor());
@@ -660,7 +660,7 @@ fn read_only_header_refuses_all_mutations_but_reads_exports_and_verifies() {
     let disabled = parse_slot_for_test(&disabled_bytes).unwrap();
     assert_eq!(disabled.class(), SlotClass::Disabled);
     let recovery_slot = parse_slot_for_test(&recovery_slot_bytes).unwrap();
-    let key = MasterKey::from_bytes(master_key);
+    let key = MasterKey::from_bytes(&master_key);
     let header = header_from_slots_for_test(vault_id, &key, vec![disabled, recovery_slot]).unwrap();
 
     let manifest = empty_manifest();
@@ -1436,7 +1436,7 @@ fn bench_items(count: usize) -> Manifest {
             let mut thumb_id = [0u8; 16];
             thumb_id[0] = 0x50;
             thumb_id[8..].copy_from_slice(&index_u64.to_be_bytes());
-            let mut thumb_key = [0u8; 32];
+            let mut thumb_key = zeroize::Zeroizing::new([0u8; 32]);
             thumb_key[0] = 0x70;
             thumb_key[24..].copy_from_slice(&index_u64.to_be_bytes());
             Some(Thumbnail {
@@ -1445,7 +1445,7 @@ fn bench_items(count: usize) -> Manifest {
                 plaintext_len: 64,
                 ciphertext_len: 64 + TAG_BYTES as u64,
                 blob_sha256: [0xa5; 32],
-                key: thumb_key,
+                key: crate::crypto::keys::ThumbKey::from_bytes(&thumb_key),
             })
         } else {
             None

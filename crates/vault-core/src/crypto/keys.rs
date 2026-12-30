@@ -1,6 +1,10 @@
 #![forbid(unsafe_code)]
 
 //! Key wrappers with redacted `Debug` output and drop zeroization.
+//!
+//! Every key type owns its 32-byte buffer and wipes it on drop. `from_bytes`
+//! copies from a caller-supplied reference so the caller retains ownership of
+//! the source buffer and can zeroize it separately after the call.
 
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
@@ -22,8 +26,10 @@ impl MasterKey {
         Ok(Self(*bytes))
     }
 
-    pub(crate) fn from_bytes(bytes: [u8; 32]) -> Self {
-        Self(bytes)
+    /// Copy a 32-byte key from `bytes` into a new `MasterKey`. The caller
+    /// retains ownership of `bytes` and may zeroize it after this call.
+    pub(crate) fn from_bytes(bytes: &[u8; 32]) -> Self {
+        Self(*bytes)
     }
 
     pub(crate) fn as_bytes(&self) -> &[u8; 32] {
@@ -51,8 +57,10 @@ impl FileKey {
         Ok(Self(*bytes))
     }
 
-    pub(crate) fn from_bytes(bytes: [u8; 32]) -> Self {
-        Self(bytes)
+    /// Copy a 32-byte key from `bytes` into a new `FileKey`. The caller
+    /// retains ownership of `bytes` and may zeroize it after this call.
+    pub(crate) fn from_bytes(bytes: &[u8; 32]) -> Self {
+        Self(*bytes)
     }
 
     pub(crate) fn as_bytes(&self) -> &[u8; 32] {
@@ -63,5 +71,36 @@ impl FileKey {
 impl core::fmt::Debug for FileKey {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.write_str("FileKey([REDACTED])")
+    }
+}
+
+/// Per-thumbnail 256-bit ThumbKey.
+///
+/// It cannot be formatted or serialized and its bytes are wiped on drop.
+#[derive(Clone, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
+pub struct ThumbKey([u8; 32]);
+
+impl ThumbKey {
+    /// Generate a fresh ThumbKey from the operating system CSPRNG.
+    pub fn generate() -> Result<Self> {
+        let mut bytes = Zeroizing::new([0u8; 32]);
+        fill_random(&mut bytes[..])?;
+        Ok(Self(*bytes))
+    }
+
+    /// Copy a 32-byte key from `bytes` into a new `ThumbKey`. The caller
+    /// retains ownership of `bytes` and may zeroize it after this call.
+    pub(crate) fn from_bytes(bytes: &[u8; 32]) -> Self {
+        Self(*bytes)
+    }
+
+    pub(crate) fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+}
+
+impl core::fmt::Debug for ThumbKey {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("ThumbKey([REDACTED])")
     }
 }
