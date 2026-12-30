@@ -15,7 +15,7 @@ Status: **Phase 2 implementation and hardening** (evolved from the Phase 0 recor
 
 ```text
 Durgo/
-├── Cargo.toml                     workspace, edition 2024, resolver 3, rust-version = 1.100
+├── Cargo.toml                     workspace, edition 2024, resolver 3, rust-version = 1.95
 ├── Cargo.lock                     committed; exact direct versions pinned in manifests
 ├── rust-toolchain.toml            1.100.1 with rustfmt and clippy
 ├── rustfmt.toml
@@ -235,7 +235,7 @@ keyring_service = "com.example.durgo"  # OS keychain service name, if/when used
 
 ## 10. Dependency inventory (checked 2026-12-30)
 
-Versions are the current stable releases found on crates.io on 2026-12-30. Direct dependencies are intended to be pinned exactly in `Cargo.toml` for the phase in which they are introduced, with `Cargo.lock` committed. Licenses and MSRVs below are the published crate metadata; `cargo deny` will re-check the resolved graph. Workspace MSRV is **Rust 1.100**.
+Versions are the current stable releases found on crates.io on 2026-12-30. Direct dependencies are intended to be pinned exactly in `Cargo.toml` for the phase in which they are introduced, with `Cargo.lock` committed. Licenses and MSRVs below are the published crate metadata; `cargo deny` will re-check the resolved graph. Workspace MSRV is **Rust 1.95**.
 
 ### 10.1 `vault-core` (Phases 1–2)
 
@@ -340,7 +340,7 @@ Accepted review decisions (2026-12-26):
 2. **HEIC/HEIF/AVIF are Mode B only in v1**, with a dedicated location-data warning and explicit user consent. `exifkit`'s HEIF feature and the proposed HEIF guard are not used.
 3. **FLAC Mode A is disabled in v1**; `flac-codec` is not adopted. FLAC is Mode B only.
 4. **`bip39 3.0.0` with `zeroize`** is accepted; its unzeroized parser-stack temporaries are a documented limitation (`THREAT_MODEL.md` section 6).
-5. **Workspace MSRV is Rust 1.100.**
+5. **Workspace MSRV is Rust 1.95** (driven by `exifkit 0.3.0`).
 6. **Thumbnails come from native shells** in memory; the core encrypts the supplied JPEG/PNG/WebP bytes. `thumbnail: null` is valid, and Phases 1–2/CLI may leave it null.
 7. **`exifkit 0.3.0` is provisionally approved** for JPEG/PNG/WebP Mode A only. Before Phase 3 begins, compare alternatives and test against real phone camera files (with permission and without committing personal media); record the result in an ADR. Final approval is a Phase 3 entry condition.
 8. **Recovery key alone can set a new passphrase** by a header-only rewrite (replaces the passphrase slot, keeps the recovery slot); old copies/bundles still accept the old passphrase.

@@ -157,7 +157,7 @@ Recorded review decisions (2026-12-26):
 2. HEIC/HEIF/AVIF are Mode B only in v1, with a dedicated location-data warning and explicit user consent. `exifkit`'s HEIF feature and the proposed HEIF item-graph guard are not used.
 3. FLAC Mode A is disabled in v1; `flac-codec` is not adopted. FLAC is Mode B only.
 4. `bip39 3.0.0` with `zeroize` is used; its unzeroized parser stack temporaries are an accepted, documented limitation.
-5. Workspace MSRV is Rust 1.100.
+5. Workspace MSRV is Rust 1.95.
 6. Thumbnails come from native shells in memory; `thumbnail: null` is valid.
 7. `exifkit 0.3.0` is provisionally approved for JPEG/PNG/WebP only. Before Phase 3, compare alternatives and test with real phone files; final approval is a Phase 3 entry condition.
 
