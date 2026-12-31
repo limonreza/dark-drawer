@@ -1,0 +1,6 @@
+# Product identity used to generate native shell values.
+display_name = "Durgo"
+# Placeholder app ID until publishing values are chosen.
+package_id = "com.yourdomain.durgo"
+bundle_id = "com.yourdomain.durgo"
+keyring_service = "com.yourdomain.durgo"

@@ -105,8 +105,10 @@ cargo build --release --target aarch64-apple-ios -p vault-ffi
 
 ## Not tested in Phase 4
 
-- No Android Gradle project, JNI load test or device/emulator run exists yet
-  (Phase 5).
+- Phase 4 itself did not include an Android Gradle project, JNI load test or
+  device/emulator run. Phase 5's first Android screen group, binding generation
+  and device run are tracked in [`../../android/README.md`](../../android/README.md)
+  and ADR 0028.
 - No iOS static-library/XCFramework build, simulator link or device run was
   possible without a full Xcode installation and iOS SDK on this machine.
 - The generated Kotlin/Swift bindings were not executed from a native app in
