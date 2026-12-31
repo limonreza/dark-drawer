@@ -245,6 +245,62 @@ pub fn open_selected_parts(files: &[Vec<u8>]) -> SelectedPartsOutcome {
 /// with a no-replace rename. Existing destinations are never overwritten.
 pub struct ExportBundleAdapter;
 
+fn total_blob_bytes(blobs: &[([u8; 16], Vec<u8>)]) -> Result<u64> {
+    let mut total = 0u64;
+    for (_, bytes) in blobs {
+        total = total
+            .checked_add(u64::try_from(bytes.len()).map_err(|_| VaultError::LimitExceeded)?)
+            .ok_or(VaultError::LimitExceeded)?;
+    }
+    Ok(total)
+}
+
+const EXPORT_WRITE_CHUNK: usize = 1_048_576;
+
+fn write_synced_new_chunked(
+    path: &Path,
+    bytes: &[u8],
+    check: &mut dyn FnMut() -> Result<()>,
+    on_written: &mut dyn FnMut(usize),
+) -> Result<()> {
+    #[cfg(test)]
+    if take_fault(Point::TempWrite) {
+        return Err(VaultError::StorageIo);
+    }
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map_err(io_err)?;
+    for chunk in bytes.chunks(EXPORT_WRITE_CHUNK) {
+        check()?;
+        file.write_all(chunk).map_err(io_err)?;
+        on_written(chunk.len());
+    }
+    file.flush().map_err(io_err)?;
+    #[cfg(test)]
+    if take_fault(Point::FileFsync) {
+        return Err(VaultError::StorageIo);
+    }
+    sync_file(&file)?;
+    Ok(())
+}
+
+fn read_file_checked(path: &Path, check: &mut dyn FnMut() -> Result<()>) -> Result<Vec<u8>> {
+    let mut file = open_regular_nofollow(path)?;
+    let mut out = Vec::new();
+    let mut buf = vec![0u8; EXPORT_WRITE_CHUNK];
+    loop {
+        check()?;
+        let read = file.read(&mut buf).map_err(io_err)?;
+        if read == 0 {
+            break;
+        }
+        out.extend_from_slice(&buf[..read]);
+    }
+    Ok(out)
+}
+
 /// Export form.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BundleExportMode {
@@ -267,7 +323,14 @@ impl ExportBundleAdapter {
         manifest: &[u8],
         blobs: &[([u8; 16], Vec<u8>)],
     ) -> Result<()> {
-        Self::write_folder_checked(destination, header, manifest, blobs, &mut || Ok(()))
+        Self::write_folder_checked(
+            destination,
+            header,
+            manifest,
+            blobs,
+            &mut || Ok(()),
+            &mut |_| {},
+        )
     }
 
     fn write_folder_checked(
@@ -276,9 +339,12 @@ impl ExportBundleAdapter {
         manifest: &[u8],
         blobs: &[([u8; 16], Vec<u8>)],
         check: &mut dyn FnMut() -> Result<()>,
+        progress: &mut dyn FnMut(u64),
     ) -> Result<()> {
         check()?;
         ensure_absent(destination)?;
+        let total_blob_bytes = total_blob_bytes(blobs)?;
+        progress(0);
         let parent = parent_dir(destination)?;
         let staging = create_staging_dir(parent)?;
         let staging_path = staging.path().to_path_buf();
@@ -294,12 +360,17 @@ impl ExportBundleAdapter {
                 return Err(VaultError::DuplicateBlob);
             }
         }
+        let mut written = 0u64;
+        let mut report_written = |n: usize| {
+            written = written.saturating_add(n as u64);
+            progress(written.min(total_blob_bytes));
+        };
         for (blob_id, bytes) in &sorted {
             check()?;
             let path = staging_path
                 .join(BLOBS_DIR)
                 .join(format!("{}.blob", blob_id_to_hex(blob_id)));
-            write_synced_new(&path, bytes)?;
+            write_synced_new_chunked(&path, bytes, check, &mut report_written)?;
         }
         check()?;
         sync_dir(&staging_path.join(BLOBS_DIR))?;
@@ -319,12 +390,14 @@ impl ExportBundleAdapter {
             return Err(VaultError::MalformedBundle);
         }
         for (blob_id, bytes) in &sorted {
+            check()?;
             let got = readback.read_blob(blob_id, bytes.len())?;
             if &got != bytes {
                 return Err(VaultError::MalformedBundle);
             }
         }
         check()?;
+        progress(total_blob_bytes);
 
         let staged = staging.keep();
         match publish_no_replace(&staged, destination) {
@@ -343,7 +416,14 @@ impl ExportBundleAdapter {
         manifest: &[u8],
         blobs: &[([u8; 16], Vec<u8>)],
     ) -> Result<()> {
-        Self::write_archive_checked(destination, header, manifest, blobs, &mut || Ok(()))
+        Self::write_archive_checked(
+            destination,
+            header,
+            manifest,
+            blobs,
+            &mut || Ok(()),
+            &mut |_| {},
+        )
     }
 
     fn write_archive_checked(
@@ -352,9 +432,12 @@ impl ExportBundleAdapter {
         manifest: &[u8],
         blobs: &[([u8; 16], Vec<u8>)],
         check: &mut dyn FnMut() -> Result<()>,
+        progress: &mut dyn FnMut(u64),
     ) -> Result<()> {
         check()?;
         ensure_absent(destination)?;
+        let total_blob_bytes = total_blob_bytes(blobs)?;
+        progress(0);
         let parent = parent_dir(destination)?;
         let bundle_id = random_id()?;
         let blob_refs: Vec<([u8; 16], &[u8])> = blobs
@@ -363,17 +446,25 @@ impl ExportBundleAdapter {
             .collect();
         let archive = encode_archive_with_bundle_id(bundle_id, header, manifest, &blob_refs)?;
         check()?;
-        let (_file, temp_path) = stage_temp_bytes(parent, &archive)?;
+        let mut written = 0u64;
+        let mut report_written = |n: usize| {
+            written = written.saturating_add(n as u64);
+            progress(written.min(total_blob_bytes));
+        };
+        let (_file, temp_path) =
+            stage_temp_bytes_chunked(parent, &archive, check, &mut report_written)?;
         #[cfg(test)]
         if take_fault(Point::Verify) {
             let _ = fs::remove_file(&temp_path);
             return Err(VaultError::StorageIo);
         }
-        if let Err(e) = verify_archive_bytes(&temp_path, header, manifest, blobs, bundle_id) {
+        if let Err(e) = verify_archive_bytes(&temp_path, header, manifest, blobs, bundle_id, check)
+        {
             let _ = fs::remove_file(&temp_path);
             return Err(e);
         }
         check()?;
+        progress(total_blob_bytes);
         if let Err(e) = publish_no_replace(&temp_path, destination) {
             let _ = fs::remove_file(&temp_path);
             return Err(e);
@@ -389,11 +480,18 @@ impl ExportBundleAdapter {
         blobs: &[([u8; 16], Vec<u8>)],
         part_size: u64,
     ) -> Result<()> {
-        Self::write_parts_checked(destination, header, manifest, blobs, part_size, &mut || {
-            Ok(())
-        })
+        Self::write_parts_checked(
+            destination,
+            header,
+            manifest,
+            blobs,
+            part_size,
+            &mut || Ok(()),
+            &mut |_| {},
+        )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn write_parts_checked(
         destination: &Path,
         header: &[u8],
@@ -401,9 +499,12 @@ impl ExportBundleAdapter {
         blobs: &[([u8; 16], Vec<u8>)],
         part_size: u64,
         check: &mut dyn FnMut() -> Result<()>,
+        progress: &mut dyn FnMut(u64),
     ) -> Result<()> {
         check()?;
         ensure_absent(destination)?;
+        let total_blob_bytes = total_blob_bytes(blobs)?;
+        progress(0);
         let parent = parent_dir(destination)?;
         let bundle_id = random_id()?;
         let blob_refs: Vec<([u8; 16], &[u8])> = blobs
@@ -411,16 +512,22 @@ impl ExportBundleAdapter {
             .map(|(id, bytes)| (*id, bytes.as_slice()))
             .collect();
         let archive = encode_archive_with_bundle_id(bundle_id, header, manifest, &blob_refs)?;
+        check()?;
         let parts = split_archive_into_parts(&archive, bundle_id, part_size)?;
         let part_count = u32::try_from(parts.len()).map_err(|_| VaultError::LimitExceeded)?;
 
         let staging = create_staging_dir(parent)?;
         let staging_path = staging.path().to_path_buf();
+        let mut written = 0u64;
+        let mut report_written = |n: usize| {
+            written = written.saturating_add(n as u64);
+            progress(written.min(total_blob_bytes));
+        };
         for (index, part) in parts.iter().enumerate() {
             check()?;
             let index = u32::try_from(index).map_err(|_| VaultError::LimitExceeded)?;
             let name = part_file_name(&bundle_id, index, part_count);
-            write_synced_new(&staging_path.join(name), part)?;
+            write_synced_new_chunked(&staging_path.join(name), part, check, &mut report_written)?;
         }
         check()?;
         sync_dir(&staging_path)?;
@@ -434,9 +541,11 @@ impl ExportBundleAdapter {
         for index in 0..part_count {
             check()?;
             let name = part_file_name(&bundle_id, index, part_count);
-            read_parts.push(fs::read(staging_path.join(name)).map_err(|_| VaultError::StorageIo)?);
+            read_parts.push(read_file_checked(&staging_path.join(name), check)?);
         }
+        check()?;
         let outcome = open_selected_parts(&read_parts);
+        check()?;
         match outcome {
             SelectedPartsOutcome::Archive(owned) => {
                 if owned.bundle_id != bundle_id
@@ -460,6 +569,7 @@ impl ExportBundleAdapter {
             }
         }
         check()?;
+        progress(total_blob_bytes);
 
         let staged = staging.keep();
         match publish_no_replace(&staged, destination) {
@@ -492,17 +602,46 @@ impl ExportBundleAdapter {
         blobs: &[([u8; 16], Vec<u8>)],
         check: &mut dyn FnMut() -> Result<()>,
     ) -> Result<()> {
+        Self::write_checked_with_progress(
+            destination,
+            mode,
+            header,
+            manifest,
+            blobs,
+            check,
+            &mut |_| {},
+        )
+    }
+
+    /// Export in the requested mode with cancellation checks and cumulative
+    /// blob-payload write progress in bytes.
+    #[allow(clippy::too_many_arguments)]
+    pub fn write_checked_with_progress(
+        destination: &Path,
+        mode: BundleExportMode,
+        header: &[u8],
+        manifest: &[u8],
+        blobs: &[([u8; 16], Vec<u8>)],
+        check: &mut dyn FnMut() -> Result<()>,
+        progress: &mut dyn FnMut(u64),
+    ) -> Result<()> {
         check()?;
         match mode {
             BundleExportMode::Folder => {
-                Self::write_folder_checked(destination, header, manifest, blobs, check)
+                Self::write_folder_checked(destination, header, manifest, blobs, check, progress)
             }
             BundleExportMode::Archive => {
-                Self::write_archive_checked(destination, header, manifest, blobs, check)
+                Self::write_archive_checked(destination, header, manifest, blobs, check, progress)
             }
-            BundleExportMode::Parts { part_size } => {
-                Self::write_parts_checked(destination, header, manifest, blobs, part_size, check)
-            }
+            BundleExportMode::Parts { part_size } => Self::write_parts_checked(
+                destination,
+                header,
+                manifest,
+                blobs,
+                part_size,
+                check,
+                progress,
+            ),
         }
     }
 }
@@ -513,8 +652,10 @@ fn verify_archive_bytes(
     manifest: &[u8],
     blobs: &[([u8; 16], Vec<u8>)],
     bundle_id: [u8; 16],
+    check: &mut dyn FnMut() -> Result<()>,
 ) -> Result<()> {
-    let bytes = fs::read(path).map_err(|_| VaultError::StorageIo)?;
+    check()?;
+    let bytes = read_file_checked(path, check)?;
     let view = parse_archive(&bytes)?;
     if view.bundle_id != bundle_id
         || view.header_bytes != header
@@ -524,6 +665,7 @@ fn verify_archive_bytes(
         return Err(VaultError::MalformedBundle);
     }
     for (id, expected) in blobs {
+        check()?;
         let Some(found) = view.blobs.iter().find(|b| &b.blob_id == id) else {
             return Err(VaultError::MalformedBundle);
         };
@@ -569,7 +711,12 @@ fn write_synced_new(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
-fn stage_temp_bytes(dir: &Path, bytes: &[u8]) -> Result<(File, PathBuf)> {
+fn stage_temp_bytes_chunked(
+    dir: &Path,
+    bytes: &[u8],
+    check: &mut dyn FnMut() -> Result<()>,
+    on_written: &mut dyn FnMut(usize),
+) -> Result<(File, PathBuf)> {
     let mut temp = tempfile::Builder::new()
         .prefix(crate::storage::adapter::STAGE_PREFIX)
         .rand_bytes(8)
@@ -579,7 +726,11 @@ fn stage_temp_bytes(dir: &Path, bytes: &[u8]) -> Result<(File, PathBuf)> {
     if take_fault(Point::TempWrite) {
         return Err(VaultError::StorageIo);
     }
-    temp.write_all(bytes).map_err(io_err)?;
+    for chunk in bytes.chunks(EXPORT_WRITE_CHUNK) {
+        check()?;
+        temp.write_all(chunk).map_err(io_err)?;
+        on_written(chunk.len());
+    }
     temp.flush().map_err(io_err)?;
     #[cfg(test)]
     if take_fault(Point::FileFsync) {

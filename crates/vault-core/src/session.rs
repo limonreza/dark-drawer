@@ -648,6 +648,7 @@ impl UnlockedVault {
             cancel,
             &mut item_ids,
             &mut item_bytes,
+            &mut |_| {},
         );
         let item = match staged {
             Ok(item) => item,
@@ -679,6 +680,24 @@ impl UnlockedVault {
         self.import_items_with_policy(items, cancel, BatchPolicy::default())
     }
 
+    /// Import items and report cumulative plaintext bytes read so far through
+    /// `progress`. Cancellation is checked between bounded reads as well as at
+    /// chunk and batch boundaries.
+    pub fn import_items_with_progress(
+        &self,
+        items: &mut [ItemInput<'_>],
+        cancel: &CancellationToken,
+        progress: &mut dyn FnMut(u64),
+    ) -> Result<ImportReport> {
+        self.import_items_with_cap(
+            items,
+            cancel,
+            BatchPolicy::default(),
+            APPLICATION_MAX_ITEMS,
+            progress,
+        )
+    }
+
     /// Like [`Self::import_items`] with explicit batch budgets (used by tests
     /// and benchmarks).
     pub fn import_items_with_policy(
@@ -687,7 +706,7 @@ impl UnlockedVault {
         cancel: &CancellationToken,
         policy: BatchPolicy,
     ) -> Result<ImportReport> {
-        self.import_items_with_cap(items, cancel, policy, APPLICATION_MAX_ITEMS)
+        self.import_items_with_cap(items, cancel, policy, APPLICATION_MAX_ITEMS, &mut |_| {})
     }
 
     /// Benchmark-only entry point allowing the full format item limit while
@@ -699,7 +718,13 @@ impl UnlockedVault {
         cancel: &CancellationToken,
         policy: BatchPolicy,
     ) -> Result<ImportReport> {
-        self.import_items_with_cap(items, cancel, policy, crate::limits::MAX_ITEMS as usize)
+        self.import_items_with_cap(
+            items,
+            cancel,
+            policy,
+            crate::limits::MAX_ITEMS as usize,
+            &mut |_| {},
+        )
     }
 
     fn import_items_with_cap(
@@ -708,6 +733,7 @@ impl UnlockedVault {
         cancel: &CancellationToken,
         policy: BatchPolicy,
         max_items: usize,
+        progress: &mut dyn FnMut(u64),
     ) -> Result<ImportReport> {
         let mut guard = self.state_guard()?;
         let state = guard.as_mut().ok_or(VaultError::Locked)?;
@@ -722,6 +748,7 @@ impl UnlockedVault {
         let mut pending_ids: Vec<[u8; 16]> = Vec::new();
         let mut pending_bytes: u64 = 0;
         let mut pending_growth: usize = 0;
+        let mut staged_progress: u64 = 0;
         let max_changes = policy.effective_max_changes();
         let manifest_budget = policy.effective_manifest_budget();
         let blob_budget = policy.effective_blob_budget();
@@ -780,6 +807,9 @@ impl UnlockedVault {
                 cancel,
                 &mut item_ids,
                 &mut item_bytes,
+                &mut |item_read| {
+                    progress(staged_progress.saturating_add(item_read));
+                },
             );
             let item = match staged {
                 Ok(item) => item,
@@ -796,6 +826,7 @@ impl UnlockedVault {
                     );
                 }
             };
+            staged_progress = staged_progress.saturating_add(item.size);
             let item_growth = match encoded_item_growth(&item) {
                 Ok(v) => v,
                 Err(e) => {
@@ -1406,6 +1437,19 @@ impl UnlockedVault {
         mode: BundleExportMode,
         cancel: &CancellationToken,
     ) -> Result<ExportReport> {
+        self.export_bundle_with_progress(destination, mode, cancel, &mut |_, _| {})
+    }
+
+    /// Export a bundle and report `(completed, total)` bytes for reading blobs
+    /// from the vault plus writing them to staged output. Cancellation is
+    /// checked during blob reads and during bounded staging writes.
+    pub fn export_bundle_with_progress(
+        &self,
+        destination: &Path,
+        mode: BundleExportMode,
+        cancel: &CancellationToken,
+        progress: &mut dyn FnMut(u64, u64),
+    ) -> Result<ExportReport> {
         let guard = self.state_guard()?;
         let state = guard.as_ref().ok_or(VaultError::Locked)?;
         self.check_token(cancel)?;
@@ -1416,6 +1460,19 @@ impl UnlockedVault {
             let cbor = Zeroizing::new(manifest_to_cbor_bytes(&state.manifest)?);
             seal_manifest_file(cbor, &vault_id, state.header.master_key().as_bytes())?
         };
+
+        let mut expected_blob_bytes: u64 = 0;
+        crate::bundle_ops::for_each_manifest_blob_ref(&state.manifest, |blob_ref| {
+            let len = blob_ref.blob_len()?;
+            expected_blob_bytes = expected_blob_bytes
+                .checked_add(u64::try_from(len).map_err(|_| VaultError::LimitExceeded)?)
+                .ok_or(VaultError::LimitExceeded)?;
+            Ok(())
+        })?;
+        let total_work = expected_blob_bytes
+            .checked_mul(2)
+            .ok_or(VaultError::LimitExceeded)?;
+        progress(0, total_work);
 
         let mut blobs: Vec<([u8; 16], Vec<u8>)> = Vec::new();
         let mut blob_bytes: u64 = 0;
@@ -1431,20 +1488,31 @@ impl UnlockedVault {
             blob_bytes = blob_bytes
                 .checked_add(blob.len() as u64)
                 .ok_or(VaultError::LimitExceeded)?;
+            progress(blob_bytes.min(expected_blob_bytes), total_work);
             blobs.push((id, blob));
             Ok(())
         })?;
         self.check_token(cancel)?;
 
         let mut check = || self.check_token(cancel);
-        crate::storage::bundle::ExportBundleAdapter::write_checked(
-            destination,
-            mode,
-            &header_bytes,
-            &manifest_bytes,
-            &blobs,
-            &mut check,
-        )?;
+        {
+            let mut write_progress = |written: u64| {
+                let completed = expected_blob_bytes
+                    .saturating_add(written.min(expected_blob_bytes))
+                    .min(total_work);
+                progress(completed, total_work);
+            };
+            crate::storage::bundle::ExportBundleAdapter::write_checked_with_progress(
+                destination,
+                mode,
+                &header_bytes,
+                &manifest_bytes,
+                &blobs,
+                &mut check,
+                &mut write_progress,
+            )?;
+        }
+        progress(total_work, total_work);
         let kind = match mode {
             BundleExportMode::Folder => BundleKind::Folder,
             BundleExportMode::Archive => BundleKind::Archive,
@@ -1964,6 +2032,7 @@ fn stage_item(
     cancel: &CancellationToken,
     item_ids: &mut Vec<[u8; 16]>,
     item_bytes: &mut u64,
+    progress: &mut dyn FnMut(u64),
 ) -> Result<Item> {
     let chunk_size = metadata.chunk_size.unwrap_or(DEFAULT_CHUNK_SIZE);
     validate_item_metadata(
@@ -1984,6 +2053,7 @@ fn stage_item(
     let mut size: u64 = 0;
     let mut chunk_index: u64 = 0;
     let mut pending_byte: Option<u8> = None;
+    let mut read_bytes: u64 = 0;
 
     loop {
         if session_token.is_cancelled() || cancel.is_cancelled() {
@@ -1994,6 +2064,9 @@ fn stage_item(
             buffer.push(byte);
         }
         while (buffer.len() as u64) < chunk_size {
+            if session_token.is_cancelled() || cancel.is_cancelled() {
+                return Err(VaultError::Cancelled);
+            }
             let want = usize::try_from(chunk_size - buffer.len() as u64)
                 .map_err(|_| VaultError::MalformedChunk)?;
             let start = buffer.len();
@@ -2006,6 +2079,10 @@ fn stage_item(
                 }
                 Ok(n) => {
                     buffer.truncate(start + n);
+                    read_bytes = read_bytes
+                        .checked_add(u64::try_from(n).map_err(|_| VaultError::LimitExceeded)?)
+                        .ok_or(VaultError::LimitExceeded)?;
+                    progress(read_bytes);
                 }
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => {
                     buffer.truncate(start);
@@ -2024,6 +2101,8 @@ fn stage_item(
                 match reader.read(&mut probe) {
                     Ok(0) => break true,
                     Ok(_) => {
+                        read_bytes = read_bytes.checked_add(1).ok_or(VaultError::LimitExceeded)?;
+                        progress(read_bytes);
                         pending_byte = Some(probe[0]);
                         break false;
                     }

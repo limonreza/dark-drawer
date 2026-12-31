@@ -167,7 +167,15 @@ fn create_import_range_thumbnail_export_verify_import_delete_lock() {
         .unwrap();
     assert_eq!(exported.format, BundleFormat::Archive);
     assert_eq!(exported.blob_count, 2);
-    assert_eq!(export_progress.events.lock().unwrap().len(), 2);
+    let export_events = export_progress.events.lock().unwrap();
+    assert!(export_events.len() > 2);
+    assert!(
+        export_events
+            .iter()
+            .all(|event| event.phase == ProgressPhase::Exporting)
+    );
+    let last_export = export_events.last().unwrap();
+    assert_eq!(last_export.completed, last_export.total.unwrap());
 
     let source = BundleSourceInput::ArchivePath {
         path: bundle_path.to_string_lossy().into_owned(),
@@ -630,11 +638,11 @@ fn panics_at_callback_boundary_are_contained_and_vault_drop_locks() {
         None,
     )
     .unwrap_err();
-    assert_eq!(error, FfiError::Internal);
+    assert_eq!(error, FfiError::Cancelled);
     assert!(!declined_path.exists());
 
     let (vault_dir, vault, _) = new_vault(&dir);
-    let error = vault
+    let imported = vault
         .import_file(
             fixture_path("cover.jpg").to_string_lossy().into_owned(),
             b"x.jpg".to_vec(),
@@ -643,12 +651,10 @@ fn panics_at_callback_boundary_are_contained_and_vault_drop_locks() {
             None,
             Some(Arc::new(PanickingProgress)),
         )
-        .unwrap_err();
-    assert_eq!(error, FfiError::Internal);
-    // A panic after manifest commit must not leave a half-imported item
-    // visible; either the import was committed before the panic or it was not.
+        .unwrap();
+    assert_eq!(imported.name, b"x.jpg");
     let items = vault.list_items(None).unwrap();
-    assert!(items.len() <= 1);
+    assert_eq!(items.len(), 1);
 
     // Dropping the handle cancels/locks the underlying session.
     drop(vault);

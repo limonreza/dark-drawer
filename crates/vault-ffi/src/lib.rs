@@ -8,6 +8,7 @@
 //! includes a path, name, credential or key.
 
 use std::fs::File;
+use std::io::{self, Read, Seek, SeekFrom};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -731,8 +732,10 @@ impl Vault {
                         header_cred,
                         |mnemonic| {
                             matches!(
-                                confirmer.confirm_recovery_key(mnemonic.as_bytes().to_vec()),
-                                Ok(true)
+                                catch_unwind(AssertUnwindSafe(|| {
+                                    confirmer.confirm_recovery_key(mnemonic.as_bytes().to_vec())
+                                })),
+                                Ok(Ok(true))
                             )
                         },
                         &token,
@@ -766,7 +769,19 @@ impl Vault {
 
             emit(&progress, ProgressPhase::Importing, 0, None);
             let file = File::open(&source_path).map_err(|_| FfiError::MediaIo)?;
-            let mut prepared = vault_media::prepare(Box::new(file), choice)?;
+            let source = CancellableFile {
+                inner: file,
+                token: token.clone(),
+            };
+            let mut prepared = match vault_media::prepare(Box::new(source), choice) {
+                Ok(prepared) => prepared,
+                Err(error) => {
+                    if token.is_cancelled() {
+                        return Err(FfiError::Cancelled);
+                    }
+                    return Err(error.into());
+                }
+            };
             token.check()?;
             let size = prepared.size;
             emit(&progress, ProgressPhase::Importing, 0, Some(size));
@@ -793,7 +808,15 @@ impl Vault {
                 metadata,
                 reader: prepared.reader(),
             }];
-            let report = session.import_items(&mut inputs, &token)?;
+            let report =
+                session.import_items_with_progress(&mut inputs, &token, &mut |completed| {
+                    emit(
+                        &progress,
+                        ProgressPhase::Importing,
+                        completed.min(size),
+                        Some(size),
+                    );
+                })?;
             if let Some(failure) = report.failure {
                 return Err(failure.into());
             }
@@ -946,9 +969,14 @@ impl Vault {
                 }
                 _ => return Err(FfiError::InvalidInput),
             };
-            emit(&progress, ProgressPhase::Exporting, 0, Some(1));
-            let report = session.export_bundle(&destination, mode, &token)?;
-            emit(&progress, ProgressPhase::Exporting, 1, Some(1));
+            let report = session.export_bundle_with_progress(
+                &destination,
+                mode,
+                &token,
+                &mut |completed, total| {
+                    emit(&progress, ProgressPhase::Exporting, completed, Some(total));
+                },
+            )?;
             Ok(ExportResult {
                 format,
                 blob_count: report.blob_count as u64,
@@ -981,8 +1009,10 @@ pub fn create_vault(
             &passphrase,
             |mnemonic| {
                 matches!(
-                    confirmer.confirm_recovery_key(mnemonic.as_bytes().to_vec()),
-                    Ok(true)
+                    catch_unwind(AssertUnwindSafe(|| {
+                        confirmer.confirm_recovery_key(mnemonic.as_bytes().to_vec())
+                    })),
+                    Ok(Ok(true))
                 )
             },
             true,
@@ -1133,6 +1163,37 @@ pub fn verify_bundle_full(
     })
 }
 
+/// Source wrapper that lets cancellation interrupt media planning and prefix
+/// reads before any chunk is sealed.
+struct CancellableFile {
+    inner: File,
+    token: CancellationToken,
+}
+
+impl Read for CancellableFile {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.token.is_cancelled() {
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "operation cancelled",
+            ));
+        }
+        self.inner.read(buf)
+    }
+}
+
+impl Seek for CancellableFile {
+    fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+        if self.token.is_cancelled() {
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "operation cancelled",
+            ));
+        }
+        self.inner.seek(pos)
+    }
+}
+
 fn guard<T>(f: impl FnOnce() -> Result<T, FfiError>) -> Result<T, FfiError> {
     match catch_unwind(AssertUnwindSafe(f)) {
         Ok(result) => result,
@@ -1151,11 +1212,13 @@ fn emit(
     total: Option<u64>,
 ) {
     if let Some(listener) = listener {
-        let _ = listener.on_progress(Progress {
-            phase,
-            completed,
-            total,
-        });
+        let _ = catch_unwind(AssertUnwindSafe(|| {
+            let _ = listener.on_progress(Progress {
+                phase,
+                completed,
+                total,
+            });
+        }));
     }
 }
 

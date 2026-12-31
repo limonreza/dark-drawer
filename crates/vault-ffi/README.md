@@ -113,5 +113,7 @@ cargo build --release --target aarch64-apple-ios -p vault-ffi
   this phase; only generation, Swift type-check and Kotlin compilation were
   verified locally with the host library (the generated wrappers were not
   linked against the Android `.so` files).
-- Progress is coarse (operation start/end and prepared import size), not a
-  per-chunk callback, because `vault-core` does not expose mid-stream progress.
+- Import and export report real byte progress and check cancellation during
+  bounded reads and staging writes (`import_items_with_progress`,
+  `export_bundle_with_progress`); progress callbacks are panic-contained and
+  a pre-commit cancel removes staged files.
