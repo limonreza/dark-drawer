@@ -1,0 +1,23 @@
+[package]
+name = "vault-ffi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+name = "vault_ffi"
+crate-type = ["lib", "cdylib", "staticlib"]
+
+[dependencies]
+thiserror = "=2.0.24"
+uniffi = "=0.33.0"
+vault-core = { version = "=0.1.0", path = "../vault-core" }
+vault-media = { version = "=0.1.0", path = "../vault-media" }
+zeroize = { version = "=1.9.2", features = ["derive"] }
+
+[dev-dependencies]
+tempfile = "=3.27.0"

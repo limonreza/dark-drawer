@@ -46,6 +46,10 @@ pub use crate::bundle_ops::{
 };
 pub use crate::storage::bundle::BundleExportMode;
 
+/// Phone unlock memory budget (`docs/ARCHITECTURE.md`, D5): passphrase KDF
+/// slots above this are refused until the caller explicitly confirms a retry.
+pub const MOBILE_KDF_MEMORY_BUDGET_KIB: u32 = 256 * 1024;
+
 /// A credential presented to open or authorize a vault.
 #[derive(Clone, Copy)]
 pub enum Credential<'a> {
@@ -457,11 +461,30 @@ impl UnlockedVault {
         credential: Credential<'_>,
         cancel: &CancellationToken,
     ) -> Result<Self> {
+        Self::open_vault_with_kdf_budget(vault_dir, credential, None, cancel)
+    }
+
+    /// Open and unlock an existing vault, optionally refusing a passphrase
+    /// slot whose Argon2 memory cost exceeds `max_passphrase_kdf_memory_kib`.
+    /// Recovery slots use HKDF and are not affected by the memory budget.
+    pub fn open_vault_with_kdf_budget(
+        vault_dir: &Path,
+        credential: Credential<'_>,
+        max_passphrase_kdf_memory_kib: Option<u32>,
+        cancel: &CancellationToken,
+    ) -> Result<Self> {
         cancel.check()?;
         let adapter = LocalVaultAdapter::open(vault_dir)?;
         let header_bytes = adapter.read_header()?;
         let header = Header::parse(&header_bytes)?;
         cancel.check()?;
+        if let (Credential::Passphrase(_), Some(budget)) =
+            (credential, max_passphrase_kdf_memory_kib)
+            && let Some(required) = header.passphrase_kdf_memory_kib()
+            && required > budget
+        {
+            return Err(VaultError::KdfMemoryExceeded);
+        }
         let unlocked = match credential {
             Credential::Passphrase(passphrase) => header.unlock_with_passphrase(passphrase)?,
             Credential::Recovery(recovery) => header.unlock_with_recovery(recovery)?,
@@ -1290,6 +1313,83 @@ impl UnlockedVault {
         let vault_id = *state.header.header().vault_id();
         let plain = open_thumbnail_blob(&vault_id, &item.file_id, thumb, &blob)?;
         Ok(Some((thumb.format, plain)))
+    }
+
+    /// Set or replace an item's thumbnail. Encrypts and stores a new
+    /// thumbnail blob, verifies it by reading back and opening it, then
+    /// commits one manifest batch. The replaced thumbnail blob is unlinked
+    /// after the manifest commit succeeds; if unlinking fails, orphan GC
+    /// quarantines it later.
+    pub fn set_thumbnail(
+        &self,
+        file_id: [u8; 16],
+        input: &ThumbnailInput,
+        cancel: &CancellationToken,
+    ) -> Result<()> {
+        let mut guard = self.state_guard()?;
+        let state = guard.as_mut().ok_or(VaultError::Locked)?;
+        ensure_writable(state)?;
+        self.check_token(cancel)?;
+        if input.plaintext.is_empty() || input.plaintext.len() > MAX_THUMBNAIL_PLAINTEXT {
+            return Err(VaultError::MalformedChunk);
+        }
+        let old_blob = state
+            .manifest
+            .items
+            .iter()
+            .find(|item| item.file_id == file_id)
+            .ok_or(VaultError::NotFound)?
+            .thumbnail
+            .as_ref()
+            .map(|thumb| thumb.blob_id);
+        let vault_id = *state.header.header().vault_id();
+        let (thumb, blob) = seal_thumbnail_blob(&vault_id, &file_id, input)?;
+        let new_blob_id = thumb.blob_id;
+
+        let staged = (|| -> Result<()> {
+            state.adapter.put_chunk(&new_blob_id, &blob)?;
+            let readback = state.adapter.get_chunk(&new_blob_id, blob.len())?;
+            let actual_hash = aead::sha256(&readback);
+            if !aead::sha256_matches(&thumb.blob_sha256, &actual_hash) {
+                return Err(VaultError::BlobHashMismatch);
+            }
+            let plain = open_thumbnail_blob(&vault_id, &file_id, &thumb, &readback)?;
+            if plain.len() as u64 != thumb.plaintext_len {
+                return Err(VaultError::MalformedChunk);
+            }
+            drop(plain);
+            Ok(())
+        })();
+        if let Err(e) = staged {
+            cleanup_blobs(&state.adapter, &state.manifest, &[new_blob_id]);
+            return Err(e);
+        }
+        if let Err(e) = self.check_token(cancel) {
+            cleanup_blobs(&state.adapter, &state.manifest, &[new_blob_id]);
+            return Err(e);
+        }
+
+        let mut next = state.manifest.clone();
+        let target = next
+            .items
+            .iter_mut()
+            .find(|item| item.file_id == file_id)
+            .ok_or(VaultError::NotFound)?;
+        target.thumbnail = Some(thumb);
+        if let Err(e) = commit_manifest(state, next, cancel, &self.token) {
+            cleanup_blobs(&state.adapter, &state.manifest, &[new_blob_id]);
+            return Err(e);
+        }
+
+        if let Some(old_blob_id) = old_blob {
+            let referenced = referenced_blob_ids(&state.manifest);
+            if !referenced.contains(&old_blob_id)
+                && state.adapter.delete_chunk(&old_blob_id).is_ok()
+            {
+                let _ = state.adapter.sync_blobs();
+            }
+        }
+        Ok(())
     }
 
     // ── bundle export ──────────────────────────────────────────────────

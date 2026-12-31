@@ -1,6 +1,6 @@
 # Durgo architecture
 
-Status: **Phase 3 implementation** (evolved from the Phase 0 record), updated 2026-12-30. `crates/vault-core` contains the Phase 1 primitives plus the manifest layer, local storage/bundles, unlocked session operations (including `read_range`), failure-injection/cross-process tests, Phase 2 golden fixtures and parser fuzz targets. `crates/vault-media` implements media detection, Mode A scrubbing/post-checks for JPEG/PNG/WebP/MP4/MOV/M4V/M4A/MP3 and Mode B consent/preservation, with synthetic fixtures and integration tests. `crates/vault-cli` provides the Phase 1/2 command-line front end plus Mode A default import and explicit Mode B consent flags (see `crates/vault-cli/README.md`). Phase 3 is tested on synthetic fixtures only and has not been tested on real phone files. FFI/native shells (Phases 4–5) are not started. This document describes the workspace, module boundaries, storage behavior, dependencies and verification plan. It is subordinate to `FORMAT.md` (normative bytes; D6, D7 and D9 approved for Phase 1 and frozen at the end of Phase 2) and `THREAT_MODEL.md` (scope and residual risk). Decisions recorded as accepted in section 12 are settled; the Phase 2 baseline is recorded in ADR 0024 with the reference/CI machine confirmation still pending, and the Phase 3 `exifkit` approval is provisional in ADR 0026 (Phase 3 is not tested on real phone files).
+Status: **Phase 4 implementation** (evolved from the Phase 0 record), updated 2026-12-31. `crates/vault-core` contains the Phase 1 primitives plus the manifest layer, local storage/bundles, unlocked session operations (including `read_range`), failure-injection/cross-process tests, Phase 2 golden fixtures and parser fuzz targets. `crates/vault-media` implements media detection, Mode A scrubbing/post-checks for JPEG/PNG/WebP/MP4/MOV/M4V/M4A/MP3 and Mode B consent/preservation, with synthetic fixtures and integration tests. `crates/vault-cli` provides the Phase 1/2 command-line front end plus Mode A default import and explicit Mode B consent flags (see `crates/vault-cli/README.md`). `crates/vault-ffi` provides the Phase 4 UniFFI boundary (see `crates/vault-ffi/README.md`); `crates/uniffi-bindgen` is the workspace binding-generator helper. `vault-core` gained `set_thumbnail` and an optional passphrase KDF memory budget for phone unlock refusal; no wire format changed. Phase 3 is tested on synthetic fixtures only and has not been tested on real phone files. Native shells (Phase 5) are not started. This document describes the workspace, module boundaries, storage behavior, dependencies and verification plan. It is subordinate to `FORMAT.md` (normative bytes; D6, D7 and D9 approved for Phase 1 and frozen at the end of Phase 2) and `THREAT_MODEL.md` (scope and residual risk). Decisions recorded as accepted in section 12 are settled; the Phase 2 baseline is recorded in ADR 0024 with the reference/CI machine confirmation still pending, and the Phase 3 `exifkit` approval is provisional in ADR 0026 (Phase 3 is not tested on real phone files).
 
 ## 1. Design constraints
 
@@ -62,7 +62,9 @@ Durgo/
              vault-core  <──  vault-ffi  <──  native shells (Phase 5)
                  ▲                 ▲
                  │                 │
-vault-media ── vault-cli ──────────┘ (CLI uses core only; FFI does not link media parsers in v1)
+vault-media ── vault-cli ──────────┘
+    │
+    └────────────── vault-ffi (Mode A/B import preparation only)
                  ▲
              vault-branding (generated build-time constants)
 ```
@@ -70,8 +72,8 @@ vault-media ── vault-cli ──────────┘ (CLI uses core on
 - `vault-core` owns every key, every format parser and every commit. It knows nothing about files selected by the user, media decoding, UI prompts or platform shell APIs. Public operations take `Read`/`Write` streams or already-validated metadata and return redacted errors.
 - `vault-media` owns media format detection and Mode A/B handling. It receives plaintext bytes, returns a scrubbed byte stream and a status (`scrubbed` or `preserved_original`), and never holds vault keys or touches the vault directory. It runs in the same process and is part of the trusted computing base when unlocked; the crate split is organization, not sandboxing.
 - `vault-cli` owns argument parsing, terminal prompts (`rpassword` for secrets), explicit plaintext export destinations, source/destination path handling and user-facing text. It never prints paths or names in debug/trace output.
-- `vault-ffi` owns only the UniFFI surface: byte-oriented passphrase/recovery input, opaque session handles, error code plus plain-language message, cancellation and lock. It has no network listener and no logging of arguments. Mobile shells call it directly; mobile playback receives decrypted byte ranges through this boundary and never opens a network port.
-- `vault-media` is not a dependency of `vault-core`, and `vault-core` does not depend on `vault-cli` or `vault-ffi`.
+- `vault-ffi` owns only the UniFFI surface: byte-oriented passphrase/recovery input, opaque session handles, error code plus plain-language message, cancellation and lock. It has no network listener and no logging of arguments. Mobile shells call it directly; mobile playback receives decrypted byte ranges through this boundary and never opens a network port. For `import_file` it calls `vault-media::prepare` (the same Phase 3 Mode A/B code as the CLI); media parsing stays in `vault-media` and FFI contains no format logic.
+- `vault-media` is not a dependency of `vault-core`, and `vault-core` does not depend on `vault-cli` or `vault-ffi`. `vault-ffi` depends on `vault-core` and (for import preparation only) `vault-media`.
 
 ### 3.1 `vault-core` module boundaries
 
@@ -186,9 +188,9 @@ Permanent quarantine deletion is a separate `purge_quarantine` operation, requir
 - Separate processes are the authoritative concurrency test; same-process lock tests supplement it. The writer lock does not protect against a rollback attacker (replacing files outside Durgo).
 - `fsync` uses the strongest available file/directory sync. The format and tests treat a failed sync as an aborted commit.
 
-## 7. FFI and native shells (Phases 4–5, proposed)
+## 7. FFI and native shells (Phase 4 implemented, Phase 5 proposed)
 
-- `vault-ffi` exposes an opaque session object. Passphrases, recovery phrases, item names and returned plaintext travel as byte slices/lengths, never as formatted strings in logs. Error variants carry a stable code and a plain-language message; sensitive detail is omitted.
+- `vault-ffi` exposes an opaque `Vault` session object, `CancelToken`, progress/recovery callbacks and a flat redacted error enum. Passphrases, recovery phrases, item names and returned plaintext travel as byte arrays, never as formatted strings in logs; Rust wraps secrets in zeroizing buffers. Error variants carry a stable code and a plain-language message; no path, name, credential or key is included. The implemented surface covers create/unlock (passphrase or recovery), passphrase change/reset, recovery rotation, lock, Mode A default / explicitly consented Mode B `import_file`, list/range read/delete, `set_thumbnail`/`get_thumbnail`, folder/archive/parts bundle export/import/verify, cancellation and coarse progress. Everything is panic-contained at the boundary (`catch_unwind` maps any unexpected panic to `Internal`).
 - FFI calls that can run long (unlock KDF, import, export, verify, GC) return a cancellation handle. The session serializes mutating operations and implements the privacy lock of section 5.8. Unlock may report a high-memory KDF refusal so the UI can offer the explicit retry allowed by the format; the format bounds themselves never change.
 - Mobile playback calls a bounded range-read API (`read_range(item, offset, len)` or equivalent) that authenticates the affected chunks and returns bytes directly to the native player. No HTTP listener, loopback port or file URL containing plaintext is opened on any platform in any phase. The native player must accept the bytes in memory or through the platform's own secure mechanism; the player/OS copies are outside Durgo's zeroization guarantee.
 - Platform hardening requirements for Phase 5: app-private storage, lock on background/inactivity, screenshot/app-switcher protection where available, no filenames in notifications, no automatic OS backup of vaults unless opted in, minimal exported components and URL schemes. These are implementation requirements, not claims already met.
@@ -275,7 +277,7 @@ Custom pure-Rust code in `vault-media`: ISO-BMFF box walker/filter for MP4/MOV/M
 |---|---|---|---|---|
 | `clap` | 4.6.10 | MIT OR Apache-2.0 | 1.85 | `vault-cli` and `xtask` argument parsing (derive feature) |
 | `rpassword` | 8.0.0 | Apache-2.0 | 1.85 | `vault-cli` hidden terminal prompt; returned buffer zeroized |
-| `uniffi` | 0.33.0 | MPL-2.0 | — | Phase 4 FFI only; re-check version/API/licence at Phase 4 |
+| `uniffi` | 0.33.0 | MPL-2.0 | 1.82 | Phase 4 FFI and generated scaffolding; re-checked 2026-12-31 (stable 0.33.0, published 2026-11-25); `uniffi-bindgen` workspace helper uses the `cli` feature and `vault-ffi` links `vault-media` for import preparation only |
 | `toml` | 1.2.3+spec-1.1.0 | MIT OR Apache-2.0 | 1.85 | `xtask` build-time branding parse only |
 | `serde` | 1.0.230 | MIT OR Apache-2.0 | 1.71 | `xtask` branding deserialization only |
 | `proptest` | 1.12.0 | MIT OR Apache-2.0 | 1.88 | Property tests for parsers, bounds and no-panic behavior (dev) |
@@ -327,6 +329,7 @@ Additionally: `cargo doc --no-deps` warnings check, `cargo test` under the pinne
 | Media | Per-format fixtures for the Mode A formats (JPEG/PNG/WebP, MP4/MOV/M4V/M4A, MP3) with known metadata; oracle checks that removed fields are absent; fail-closed cases; malformed/truncated/oversize structures; no panic, no unbounded allocation, no temp files; NFC/NFD names handled in manifest. HEIC/HEIF/AVIF and FLAC tests cover detection, Mode A refusal, Mode B preservation and the HEIC location-data warning with explicit consent accept/decline. `exifkit` has synthetic fixture and oracle coverage; a real-phone-file run remains recommended when user-provided copies are available (ADR 0026) |
 | Privacy | Instrumented import/export run asserts no plaintext temp files and that vault temp files contain only ciphertext/format bytes; logs captured and checked for absence of passphrases, names and paths |
 | Dependency/CI | `cargo deny` license/source/advisory checks; `Cargo.lock` committed; update review for direct pins; signed release checklist and reproducible-build work (release phase) |
+| FFI boundary | Rust integration tests exercise create/unlock/recovery rotation/passphrase change, Mode A default and Mode B/HEIC consent refusal, list/range read/delete, thumbnails, all bundle forms, cancellation, locking, malformed-ID/input errors and panic containment; uniFFI Swift/Kotlin bindings are generated and checked with available host toolchains. Real Android/iOS native shells, on-device runtime tests and full iOS XCFramework builds remain Phase 5/host-toolchain items (see `crates/vault-ffi/README.md` for exact tested/untested scope) |
 
 ### 11.3 Fuzz targets
 

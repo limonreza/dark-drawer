@@ -104,6 +104,11 @@ impl Slot {
         self.aead_alg
     }
 
+    /// Argon2 memory cost in KiB for an enabled passphrase slot.
+    pub fn kdf_memory_kib(&self) -> Result<u32> {
+        Ok(Argon2Params::from_bytes(&self.kdf_params)?.m_cost)
+    }
+
     /// Encode this slot (without its outer `u32` length prefix).
     pub fn to_bytes(&self) -> Result<Vec<u8>> {
         let kdf_params_len =
@@ -531,6 +536,17 @@ impl Header {
             }
         }
         found.ok_or(VaultError::MalformedHeader)
+    }
+
+    /// The Argon2 memory requirement in KiB of the enabled passphrase slot.
+    /// Returns `None` when the slot is disabled or structurally unsupported;
+    /// unlocking will return the relevant error instead.
+    pub fn passphrase_kdf_memory_kib(&self) -> Option<u32> {
+        let slot = self.unique_slot_of_type(SLOT_TYPE_PASSPHRASE).ok()?;
+        if slot.class != SlotClass::PassphraseEnabled {
+            return None;
+        }
+        slot.kdf_memory_kib().ok()
     }
 
     /// Unlock with a passphrase. No manifest is read in Phase 1.

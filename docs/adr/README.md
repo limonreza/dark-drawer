@@ -32,6 +32,7 @@ This directory records decisions that affect the format, security properties, pu
 | D24 | Phase 2 scale baseline recorded on an Apple M4 Mac mini (50,000 and 150,000 items, one 1,000-change batch commit and one single-item commit); provisional CI budgets set and application cap kept at 50,000 until the reference/CI machine is confirmed. | Accepted provisionally; [0024](0024-phase2-scale-benchmark-baseline.md) |
 | D25 | Manifest CBOR uses a direct strict streaming canonical codec with no generic value tree; `ciborium` is retained only as a test/optional reference decoder for differential fuzzing. 50,000-item profile peaks are below 150 MiB with no wire-format change. | Accepted; [0025](0025-direct-manifest-cbor-codec-and-50k-memory-profile.md) |
 | D26 | `exifkit 0.3.0` is provisionally approved for JPEG/PNG/WebP Mode A only after comparison with maintained alternatives; Phase 3 is not tested on real phone files; ISO-BMFF and MP3 remain project-written pure-Rust filters; HEIC/HEIF/AVIF and FLAC stay Mode B only. | Provisional; [0026](0026-media-scrubber-libraries-and-exifkit-approval.md) |
+| D27 | Phase 4 uses `uniffi =0.33.0` (MPL-2.0) for a thin, panic-contained, redacted `vault-ffi` boundary; `import_file` delegates Mode A/B preparation to `vault-media::prepare`; `vault-core` adds `set_thumbnail` and an optional KDF memory budget without wire-format changes. | Accepted; [0027](0027-phase-4-uniffi-ffi-boundary.md) |
 
 ## Pending, conditions and remaining inputs
 

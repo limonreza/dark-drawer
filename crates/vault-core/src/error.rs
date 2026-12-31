@@ -142,4 +142,10 @@ pub enum VaultError {
     /// A requested item or folder does not exist in the authenticated manifest.
     #[error("the requested item or folder was not found")]
     NotFound,
+
+    /// The passphrase KDF requires more memory than the caller's budget allows.
+    #[error(
+        "this vault needs more memory to unlock than the phone budget allows; confirm the retry to continue"
+    )]
+    KdfMemoryExceeded,
 }
