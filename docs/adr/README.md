@@ -6,7 +6,7 @@ This directory records decisions that affect the format, security properties, pu
 
 | ID | Decision | Status |
 |---|---|---|
-| D1 | Image metadata stripping uses `exifkit 0.3.0` for JPEG/PNG/WebP block handling and orientation rewrites, with project post-checks. HEIF features are not enabled. | **Accepted provisionally**; alternatives comparison and real phone-file tests are a Phase 3 entry condition |
+| D1 | Image metadata stripping uses `exifkit 0.3.0` for JPEG/PNG/WebP block handling and orientation rewrites, with project post-checks. HEIF features are not enabled. | **Provisional approval** for Phase 3; [0026](0026-media-scrubber-libraries-and-exifkit-approval.md) (library comparison done; Phase 3 not tested on real phone files, final approval pending real-phone testing) |
 | D2 | MP4/MOV/M4V/M4A metadata stripping uses a small pure-Rust ISO-BMFF filter written in `vault-media`, pinned and fuzzed; no C media library in production. | Accepted |
 | D3 | Changing the passphrase rewraps the existing MasterKey into a new passphrase slot, removes the old slot, keeps the recovery slot and manifest unchanged; the UI warns that old headers and old bundles still accept the old passphrase. | Accepted |
 | D4 | Bundle verification has a credential-requiring full mode (all HMAC/AEAD/hash checks) and a separate quick structural mode labelled not tamper-proof. | Accepted |
@@ -31,12 +31,13 @@ This directory records decisions that affect the format, security properties, pu
 | D23 | Duplicate names are resolved automatically with `" (n)"` from n=2: folders append, items insert before the last extension (leading/trailing dot is not an extension), subject to a Unicode-scalar-truncated 255-byte limit; existing entries are never renamed; exporters also resolve the shared item/folder namespace. | Accepted; [0023](0023-automatic-name-allocation.md) |
 | D24 | Phase 2 scale baseline recorded on an Apple M4 Mac mini (50,000 and 150,000 items, one 1,000-change batch commit and one single-item commit); provisional CI budgets set and application cap kept at 50,000 until the reference/CI machine is confirmed. | Accepted provisionally; [0024](0024-phase2-scale-benchmark-baseline.md) |
 | D25 | Manifest CBOR uses a direct strict streaming canonical codec with no generic value tree; `ciborium` is retained only as a test/optional reference decoder for differential fuzzing. 50,000-item profile peaks are below 150 MiB with no wire-format change. | Accepted; [0025](0025-direct-manifest-cbor-codec-and-50k-memory-profile.md) |
+| D26 | `exifkit 0.3.0` is provisionally approved for JPEG/PNG/WebP Mode A only after comparison with maintained alternatives; Phase 3 is not tested on real phone files; ISO-BMFF and MP3 remain project-written pure-Rust filters; HEIC/HEIF/AVIF and FLAC stay Mode B only. | Provisional; [0026](0026-media-scrubber-libraries-and-exifkit-approval.md) |
 
 ## Pending, conditions and remaining inputs
 
 - `FORMAT.md` and format-dependent records D6, D7 and D9 are approved for Phase 1 and expected to freeze at the end of Phase 2; any change requires an ADR and regenerated affected vectors.
 - Review of media-doc record D10 and the residual leakage listed in `docs/MEDIA_SCRUBBING.md` sections 5.5 and 6.2.
-- Phase 3 entry condition for D1: compare `exifkit` with alternatives and test it on real phone camera files before final approval.
+- Phase 3 `exifkit` approval is provisional in ADR 0026: Phase 3 has **not** been tested on real phone files; real phone camera file oracle checks are required before final approval when user-provided copies are available (no personal media is committed).
 - Confirm the reference/CI machine and validate the D24 benchmark baseline and provisional CI budgets before the Phase 2 freeze (D22/D24); the application item cap stays at 50,000 until then.
 - Real `branding.toml` values (display name, Android package ID, Apple bundle ID, keyring service) and the private `SECURITY.md` reporting channel.
 

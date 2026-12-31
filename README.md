@@ -2,7 +2,9 @@
 
 Durgo is a local-first, client-side encrypted vault for photos, videos and audio. It has no server, account, telemetry, network listener or loopback playback server in any phase. Keys and plaintext stay on the device; exported bundles contain only encrypted bytes.
 
-This repository is in **Phase 1** implementation. `crates/vault-core` currently contains the reviewed cryptographic helpers, v1 header/slot format handling, chunk-blob primitives, header-only credential operations and Phase 1 golden/negative tests. Manifest, bundles, storage, media parsers, CLI, FFI and native shells remain for later approved phases.
+This repository is in **Phase 3** implementation. `crates/vault-core` contains the v1 cryptographic helpers, format, manifest, storage, bundle and unlocked-session operations with golden/negative/crash tests; `crates/vault-media` implements media detection and Mode A/B scrubbing for the v1 formats; and `crates/vault-cli` is the command-line front end. FFI bindings and native shells remain for later approved phases.
+
+Phase 3 has been tested on synthetic fixtures only and has **not been tested on real phone files**; the `exifkit` approval in ADR 0026 is therefore provisional. Local `test-media/` is ignored and must never be committed.
 
 ## Documentation
 

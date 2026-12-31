@@ -97,3 +97,44 @@ cargo +nightly fuzz run manifest_cbor_diff "$CORPUS/manifest_cbor_diff" -- \
 
 Repository seeds live in `fuzz/seeds/<target>/`; they are derived from the
 Phase 1/2 test fixtures and synthetic parser inputs, never personal media.
+
+
+## Phase 3 media targets
+
+Phase 3 adds `media_detect`, `jpeg`, `png`, `webp`, `isobmff`, `mp3_tags` and
+`mp3_frames` under `fuzz/fuzz_targets/`, with seed corpora derived from the
+synthetic fixtures under `crates/vault-media/tests/fixtures/` (never personal
+media). The targets wrap fuzz bytes into minimal format headers where needed,
+call `vault_media::prepare` in Mode A and assert that any accepted output
+passes `validate_scrubbed_image` / `validate_clean_isobmff` /
+`validate_clean_mp3`.
+
+### Full Phase 3 campaign
+
+- Date: 2026-12-31
+- Toolchain: `cargo +nightly fuzz` with `libfuzzer-sys =0.4.13`.
+- Run shape: all seven targets ran in parallel for 610 seconds each
+  (`-max_total_time=610 -print_final_stats=1`), starting from copies of the
+  repository seeds.
+- Result: all seven processes exited `0`; no crashes, hangs, OOMs or other
+  artifacts were produced. No code changes or regression tests were needed
+  after the run.
+
+| Target | Executed units in 611 s | Avg exec/s | New corpus units | Peak RSS |
+|---|---:|---:|---:|---:|
+| `media_detect` | 4,726,681 | 7,735 | 5,023 | 550 MiB |
+| `jpeg` | 3,623,180 | 5,929 | 6,373 | 506 MiB |
+| `png` | 5,380,819 | 8,806 | 762 | 481 MiB |
+| `webp` | 5,614,180 | 9,188 | 664 | 527 MiB |
+| `isobmff` | 20,739,710 | 33,943 | 872 | 868 MiB |
+| `mp3_tags` | 20,488,193 | 33,532 | 533 | 419 MiB |
+| `mp3_frames` | 19,086,437 | 31,238 | 962 | 435 MiB |
+
+```sh
+export PATH="$HOME/.cargo/bin:$PATH"
+cargo +nightly fuzz build
+for t in media_detect jpeg png webp isobmff mp3_tags mp3_frames; do
+  cargo +nightly fuzz run "$t" "$CORPUS/$t" -- \
+    -max_total_time=610 -print_final_stats=1 -artifact_prefix="$ARTIFACTS/$t-"
+done
+```

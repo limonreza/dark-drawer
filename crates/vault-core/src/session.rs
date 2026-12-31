@@ -1170,6 +1170,17 @@ impl UnlockedVault {
 
     /// Read and authenticate an arbitrary plaintext range of one item.
     /// Every touched chunk is authenticated in full before slicing.
+    pub fn read_range(
+        &self,
+        file_id: [u8; 16],
+        offset: u64,
+        length: u64,
+        cancel: &CancellationToken,
+    ) -> Result<Zeroizing<Vec<u8>>> {
+        self.read_item_range(file_id, offset, length, cancel)
+    }
+
+    /// Backwards-compatible alias for [`Self::read_range`].
     pub fn read_item_range(
         &self,
         file_id: [u8; 16],

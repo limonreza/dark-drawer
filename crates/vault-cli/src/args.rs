@@ -59,7 +59,7 @@ pub enum Command {
         #[arg(long)]
         use_recovery: bool,
     },
-    /// Import one or more files as Mode B (preserved original) items.
+    /// Import one or more files. Scrubs metadata by default (Mode A).
     Import {
         vault: PathBuf,
         #[arg(required = true)]
@@ -67,6 +67,15 @@ pub enum Command {
         /// Destination folder ID (hex); root when omitted.
         #[arg(long)]
         folder: Option<String>,
+        /// Preserve the original bytes instead of scrubbing (Mode B).
+        #[arg(long)]
+        mode_b: bool,
+        /// Confirm the Mode B warning that all metadata will be kept.
+        #[arg(long)]
+        accept_metadata_warning: bool,
+        /// Give the dedicated HEIC/HEIF/AVIF location-data consent for Mode B.
+        #[arg(long)]
+        accept_heic_location_data: bool,
         #[arg(long)]
         use_recovery: bool,
     },

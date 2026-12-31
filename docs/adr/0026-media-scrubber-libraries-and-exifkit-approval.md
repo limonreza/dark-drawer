@@ -1,0 +1,56 @@
+# ADR 0026: Media scrubber library comparison and provisional `exifkit` approval
+
+- Status: **Provisional** — not tested on real phone files
+- Date: 2026-12-30
+- Phase: 3
+- Supersedes: the provisional portion of D1 in `docs/adr/README.md`
+- Does not change `FORMAT.md`
+
+## Context
+
+D1 provisionally selected `exifkit 0.3.0` for JPEG/PNG/WebP metadata block listing, streaming removal and orientation rewrites, with Durgo-owned post-checks. `docs/MEDIA_SCRUBBING.md` section 12 made final approval conditional on comparing maintained alternatives and testing the chosen library on fixtures and, when available, real phone camera files. Real phone camera files are still not available, so the approval below remains provisional.
+
+Phase 3 implements `vault-media` with no new C media library and no wire-format change. The image path must remove all non-rendering metadata blocks while retaining a fresh minimal Orientation-only Exif block when needed; ISO-BMFF and MP3 need custom fail-closed parsers for byte-preserving scrubbing.
+
+## Libraries compared
+
+| Candidate | Scope evaluated | Result |
+|---|---|---|
+| `exifkit 0.3.0` | JPEG/PNG/WebP block inventory, streaming block removal, strict limits, Exif model/read/write. Features are limited to `std`, `jpeg`, `png`, `webp`; `heif` and image-decoding features are disabled. | **Selected** for JPEG/PNG/WebP. It exposes block classification/range APIs and a fresh-Exif encode path that fits the streaming plan and post-check design. Pre-1.0, pinned exactly; Durgo re-validates output and rejects unknown/non-rendering blocks. |
+| `lofty 0.26.0` | Broad audio metadata/tag rewriting (MP3, FLAC, MP4 and others). | Rejected for v1. It solves tag-level rewrites, not the required same-size in-place ISO-BMFF metadata removal with preserved `stco`/`co64` sample offsets, nor Durgo's MPEG frame-chain fail-closed validation. Adopting it for MP3 alone would add a larger parser surface than the bounded custom scanner. |
+| `little_exif` / `exif-core` | Exif tag models and read/write helpers. | Rejected as the primary scrubber. They do not provide complete container-level removal of XMP, IPTC/Photoshop, PNG text/time chunks, comments, unknown ancillary chunks, duplicate Exif blocks and image trailers across all three formats. A fresh orientation block is still produced through `exifkit`'s reviewed writer. |
+| `metascrub` | Metadata stripping helper. | Rejected. It does not provide the required combination of explicit block-level keep/remove control, streaming bounded rewrite and strict failure behavior for every JPEG/PNG/WebP metadata-bearing block used here. |
+| `strypt-core` | Format-specific metadata stripping. | Rejected. It does not give the needed fine-grained rendering/non-rendering block allowlist plus fresh Orientation-only rewrite and container post-check contract without adding another parser surface. |
+| `img-parts` | JPEG/PNG chunk and segment rewriting. | Rejected as the primary dependency. It could help with JPEG/PNG container reads/writes, but it does not cover WebP or the Exif orientation model, would require a parallel implementation of the same block policy, and `exifkit` already supplies uniform block classification for all three formats. |
+| `mp4ameta` | MP4/M4A iTunes-style tag editing. | Rejected. It rewrites metadata structures rather than replacing metadata boxes in place with same-size zeroed `free` boxes; it does not enforce the full fail-closed track/box/brand policy or preserve every sample offset byte-for-byte. The project-owned pure-Rust ISO-BMFF walker remains required. |
+| `mp3-metadata` | MP3 tag parsing/writing. | Rejected. It does not provide the full leading/trailing tag fail-closed scanner together with complete MPEG-1/2/2.5 Layer I/II/III frame-chain validation and preserved audio-frame bytes. The project-owned pure-Rust MP3 scanner/validator remains required. |
+
+## Decision
+
+- **Provisional approval:** `exifkit =0.3.0` is provisionally approved for JPEG/PNG/WebP Mode A use only, pending real phone-file testing, with `default-features = false` and features `std`, `jpeg`, `png`, `webp`. TIFF, CR3, JXL, HEIF and thumbnail/decode features remain disabled. The crate stays pinned exactly and `#![forbid(unsafe_code)]` remains on `vault-media`.
+- Durgo owns the streaming output plan, orientation policy, minimal fresh Exif block construction/verification and the output post-check (`validate_scrubbed_image`). Any non-rendering block other than the single minimal Orientation block fails the import.
+- `vault-media` continues to use project-written pure-Rust filters for ISO-BMFF and MP3, with post-checks (`validate_clean_isobmff`, `validate_clean_mp3`) and fuzz targets. No third-party MP4/MP3 library is added for Mode A.
+- HEIC/HEIF/AVIF and FLAC remain Mode B only; their Mode A paths do not exist and no HEIF/FLAC Mode A fuzz targets are added.
+
+## Verification recorded for Phase 3
+
+- Synthetic fixtures under `crates/vault-media/tests/fixtures/` are generated by `tests/generate_fixtures.sh` using FFmpeg, ExifTool and Pillow only at fixture-generation time. They contain synthetic patterns/tones and embedded test secrets; no personal media is committed. Fixtures cover JPEG/PNG/WebP (still, animated PNG/WebP and non-default orientation), MP4/MOV/M4V/M4A, MP3, FLAC and HEIC/HEIF/AVIF classification.
+- Integration tests cover detection, brand disagreement, image scrubbing, animation chunk retention, orientation-only Exif preservation, same-size ISO-BMFF scrubbing, MP3 tag removal with identical audio frames, Mode A refusal for HEIC/HEIF/AVIF/FLAC/unknown formats, HEIC dedicated-consent gating, Mode B byte-for-byte preservation, fail-closed malformed/truncated/trailing/unsupported cases and post-check rejection of dirty input.
+- Manual oracle checks on the synthetic fixtures used ExifTool and FFprobe/FFmpeg: scrubbed JPEG/PNG/WebP outputs had no test Artist/Comment/GPS/XMP metadata and retained orientation on the oriented fixtures; scrubbed MP4/MOV/M4V/M4A/MP3 outputs preserved codec, duration, frame count, dimensions and decoded cleanly with FFmpeg.
+- Real phone camera files were not available in the implementation environment and were not tested or committed; Phase 3 is not tested on real phone files and `exifkit` approval remains provisional. The fixture and oracle suite is structured so user-provided copies can be run locally without adding personal media to the repository; such a run remains recommended before release signing.
+
+## Alternatives considered
+
+- Adopt `lofty`, `mp4ameta` or `mp3-metadata` and relax same-size-preserving ISO-BMFF/MP3 constraints: rejected because it would change the documented metadata-removal design, risk sample-offset/playback regressions and enlarge the parser TCB without covering all required fail-closed conditions.
+- Build all image parsers in-house: rejected because `exifkit` already provides strict block enumeration/limits for JPEG/PNG/WebP and a fresh Exif writer, while Durgo still independently verifies every output.
+- Enable `exifkit`'s HEIF feature or add a third-party HEIF parser: rejected by D12; HEIC/HEIF/AVIF remain Mode B only in v1.
+
+## Security consequences and residual risk
+
+- `exifkit` remains an unaudited pre-1.0 parser in the unlocked trusted computing base. Post-checks, strict limits and fail-closed behavior are mandatory and tested. The parser may hold internal temporary buffers outside Durgo's zeroization control (documented in `THREAT_MODEL.md`).
+- Mode A ISO-BMFF and MP3 residual leakage remains as documented in `docs/MEDIA_SCRUBBING.md` sections 5.5 and 6.2 (container/codec identifiers and unanalysed sample/frame bytes).
+- No format bytes, manifest fields or cryptographic constructions change.
+
+## Approvals
+
+Provisionally approved for Phase 3 implementation and the v1 Mode A scope on 2026-12-30. This approval is **provisional**: Phase 3 has **not** been tested on real phone files. Real phone-file oracle coverage is required before final approval; no real files were available for this phase run.

@@ -1,8 +1,8 @@
 # vault-cli
 
-Phase 1/2 command-line front end for `vault-core`. It is a thin client: all
-keys, validation, format parsing, atomic commits and bundle verification stay
-in `vault-core`.
+Phase 1/2/3 command-line front end for `vault-core` and `vault-media`. It is a
+thin client: all keys, validation, manifest/format parsing, media scrubbing,
+atomic commits and bundle verification stay in `vault-core`/`vault-media`.
 
 ## Secret handling
 
@@ -25,7 +25,8 @@ vault-cli verify-vault <vault> [--use-recovery]
 
 vault-cli create-folder <vault> <name> [--parent <id>] [--use-recovery]
 vault-cli move-folder <vault> <folder-id> [--parent <id|root>] [--name <name>] [--use-recovery]
-vault-cli import <vault> <file>... [--folder <id>] [--use-recovery]
+vault-cli import <vault> <file>... [--folder <id>] [--mode-b
+    --accept-metadata-warning [--accept-heic-location-data]] [--use-recovery]
 vault-cli move-item <vault> <item-id> [--folder <id|root>] [--name <name>] [--use-recovery]
 vault-cli delete-items <vault> <item-id>... [--use-recovery]
 
@@ -48,8 +49,13 @@ vault-cli quarantine <vault> [--use-recovery]
 vault-cli purge-quarantine <vault> [--use-recovery]
 ```
 
-- `import` streams files into Mode B items (original bytes preserved); MIME
-  type and item kind are inferred from the file extension.
+- `import` detects media by magic bytes. Mode A is the default: metadata is
+  scrubbed and the file fails closed with a plain-language error if it cannot
+  be scrubbed safely. `--mode-b` explicitly preserves original bytes and
+  requires `--accept-metadata-warning`; HEIC/HEIF/AVIF additionally require
+  `--accept-heic-location-data` after the dedicated location-data warning.
+  Mode B MIME type and kind fall back to `application/octet-stream`/`other`
+  when no type is known.
 - `export-item` and `export-thumbnail` create a new explicit destination and
   never overwrite an existing file; a failed export removes only the new file.
 - `verify-bundle --quick` performs structural/unkeyed checks and always prints

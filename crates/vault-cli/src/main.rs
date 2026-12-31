@@ -110,11 +110,22 @@ fn run(command: Command) -> CliResult<()> {
             vault,
             files,
             folder,
+            mode_b,
+            accept_metadata_warning,
+            accept_heic_location_data,
             use_recovery,
         } => {
+            validate_import_consent(mode_b, accept_metadata_warning, accept_heic_location_data)?;
             let folder = folder.as_deref().map(parse_id).transpose()?;
             let (vault, _cred) = unlock(&vault, use_recovery, &mut prompter, &cancel)?;
-            cmd_import(&vault, &files, folder, &cancel)
+            cmd_import(
+                &vault,
+                &files,
+                folder,
+                mode_b,
+                accept_heic_location_data,
+                &cancel,
+            )
         }
         Command::MoveItem {
             vault,
@@ -437,7 +448,7 @@ fn cmd_verify_vault(vault: &UnlockedVault, cancel: &CancellationToken) -> CliRes
             let remaining = item.size.saturating_sub(start);
             let length = remaining.min(item.chunk_size);
             let plain = vault
-                .read_item_range(item.file_id, start, length, cancel)
+                .read_range(item.file_id, start, length, cancel)
                 .map_err(vault_error)?;
             drop(plain);
             chunks += 1;
@@ -459,39 +470,108 @@ fn cmd_verify_vault(vault: &UnlockedVault, cancel: &CancellationToken) -> CliRes
     ))
 }
 
+const MODE_B_WARNING: &str = "This keeps the original file, including its metadata (for example GPS location, capture time and device details). That metadata will be inside your encrypted vault and will be restored on export. Continue only if you need the original bytes.";
+const HEIC_LOCATION_WARNING: &str = "HEIC, HEIF and AVIF files are not scrubbed in this version. The original file will be stored unchanged, with all metadata including possible GPS location, embedded thumbnails, depth or gain maps and other auxiliary images. This metadata stays inside the encrypted vault and is restored on export. Store this file only if you accept that. Do you give explicit consent?";
+
+fn validate_import_consent(
+    mode_b: bool,
+    accept_metadata_warning: bool,
+    accept_heic_location_data: bool,
+) -> CliResult<()> {
+    if mode_b {
+        if !accept_metadata_warning {
+            return Err(format!(
+                "Mode B keeps unscrubbed originals. Warning: {MODE_B_WARNING} Re-run with --accept-metadata-warning only if you accept this."
+            ));
+        }
+        if accept_heic_location_data {
+            let _ = writeln!(io::stderr().lock(), "warning: {HEIC_LOCATION_WARNING}");
+        } else {
+            let _ = writeln!(io::stderr().lock(), "warning: {MODE_B_WARNING}");
+        }
+    } else if accept_metadata_warning || accept_heic_location_data {
+        return Err(
+            "--accept-metadata-warning and --accept-heic-location-data are only valid with --mode-b; Mode A is the default"
+                .to_string(),
+        );
+    }
+    Ok(())
+}
+
+fn media_error_text(error: vault_media::MediaError) -> String {
+    match error {
+        vault_media::MediaError::LocationDataConsentRequired => format!(
+            "{HEIC_LOCATION_WARNING} This file was not stored. Re-run with --mode-b --accept-metadata-warning --accept-heic-location-data only if you give explicit consent."
+        ),
+        vault_media::MediaError::UnsupportedModeA { format } => format!(
+            "This file type ({format}) could not be scrubbed safely, so it was not stored. You can convert it outside Durgo, or choose Mode B after reading the metadata warning."
+        ),
+        vault_media::MediaError::UnsupportedFormat => "This file could not be scrubbed safely, so it was not stored. You can convert it outside Durgo, or choose Mode B after reading the metadata warning.".to_string(),
+        other => format!("{other}. This file was not stored."),
+    }
+}
+
+fn item_kind(kind: vault_media::MediaKind) -> ItemKind {
+    match kind {
+        vault_media::MediaKind::Image => ItemKind::Image,
+        vault_media::MediaKind::Video => ItemKind::Video,
+        vault_media::MediaKind::Audio => ItemKind::Audio,
+        vault_media::MediaKind::Other => ItemKind::Other,
+    }
+}
+
 fn cmd_import(
     vault: &UnlockedVault,
     files: &[PathBuf],
     folder: Option<[u8; 16]>,
+    mode_b: bool,
+    accept_heic_location_data: bool,
     cancel: &CancellationToken,
 ) -> CliResult<()> {
+    let choice = if mode_b {
+        vault_media::ImportChoice::PreserveOriginal {
+            location_data_consent: accept_heic_location_data,
+        }
+    } else {
+        vault_media::ImportChoice::Scrub
+    };
+
     let mut metadata = Vec::with_capacity(files.len());
-    let mut readers = Vec::with_capacity(files.len());
-    for path in files {
+    let mut prepared = Vec::with_capacity(files.len());
+    for (index, path) in files.iter().enumerate() {
         let name = path
             .file_name()
             .and_then(|n| n.to_str())
             .ok_or_else(|| "input file name is not valid UTF-8".to_string())?
             .to_string();
-        let (mime, kind) = classify_file(&name);
-        let file = File::open(path).map_err(|_| "failed to open input file".to_string())?;
+        let file =
+            File::open(path).map_err(|_| format!("input {}: failed to open file", index + 1))?;
+        let item = vault_media::prepare(Box::new(file), choice)
+            .map_err(|error| format!("input {}: {}", index + 1, media_error_text(error)))?;
+        let scrub = match item.status {
+            vault_media::ScrubStatus::Scrubbed => ScrubMode::ModeA,
+            vault_media::ScrubStatus::PreservedOriginal => ScrubMode::ModeB,
+        };
         metadata.push(ItemMetadata {
             folder_id: folder,
             name,
-            mime,
-            kind,
-            scrub: ScrubMode::ModeB,
+            mime: item.mime.to_string(),
+            kind: item_kind(item.kind),
+            scrub,
             duration_ms: None,
             chunk_size: None,
             thumbnail: None,
         });
-        readers.push(file);
+        prepared.push(item);
     }
-    let mut inputs: Vec<ItemInput<'_>> = metadata
-        .into_iter()
-        .zip(readers.iter_mut())
-        .map(|(metadata, reader)| ItemInput { metadata, reader })
-        .collect();
+
+    let mut inputs: Vec<ItemInput<'_>> = Vec::with_capacity(files.len());
+    for (meta, item) in metadata.into_iter().zip(prepared.iter_mut()) {
+        inputs.push(ItemInput {
+            metadata: meta,
+            reader: item.reader(),
+        });
+    }
     let report = vault
         .import_items(&mut inputs, cancel)
         .map_err(vault_error)?;
@@ -535,7 +615,7 @@ fn cmd_export_item(
             let remaining = size - offset;
             let length = remaining.min(chunk_size);
             let plain = vault
-                .read_item_range(file_id, offset, length, cancel)
+                .read_range(file_id, offset, length, cancel)
                 .map_err(vault_error)?;
             file.write_all(&plain)
                 .map_err(|_| "failed to write export file".to_string())?;
@@ -777,29 +857,4 @@ fn thumbnail_label(format: ThumbnailFormat) -> &'static str {
         ThumbnailFormat::Png => "png",
         ThumbnailFormat::WebP => "webp",
     }
-}
-
-fn classify_file(name: &str) -> (String, ItemKind) {
-    let extension = name
-        .rsplit_once('.')
-        .map(|(_, ext)| ext.to_ascii_lowercase())
-        .unwrap_or_default();
-    let (mime, kind) = match extension.as_str() {
-        "jpg" | "jpeg" => ("image/jpeg", ItemKind::Image),
-        "png" => ("image/png", ItemKind::Image),
-        "webp" => ("image/webp", ItemKind::Image),
-        "gif" => ("image/gif", ItemKind::Image),
-        "bmp" => ("image/bmp", ItemKind::Image),
-        "mp4" => ("video/mp4", ItemKind::Video),
-        "mov" => ("video/quicktime", ItemKind::Video),
-        "m4v" => ("video/x-m4v", ItemKind::Video),
-        "webm" => ("video/webm", ItemKind::Video),
-        "mp3" => ("audio/mpeg", ItemKind::Audio),
-        "m4a" => ("audio/mp4", ItemKind::Audio),
-        "wav" => ("audio/wav", ItemKind::Audio),
-        "flac" => ("audio/flac", ItemKind::Audio),
-        "ogg" => ("audio/ogg", ItemKind::Audio),
-        _ => ("application/octet-stream", ItemKind::Other),
-    };
-    (mime.to_string(), kind)
 }

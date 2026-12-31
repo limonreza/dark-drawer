@@ -465,3 +465,59 @@ fn gc_quarantine_and_purge_rules() {
         .unwrap();
     assert_eq!(removed, 1);
 }
+
+#[test]
+fn read_range_slices_across_chunks_and_rejects_invalid_bounds() {
+    let dir = tempdir();
+    let vault = create_vault(&dir);
+    let c = CancellationToken::new();
+    let data: Vec<u8> = (0..130_000u32)
+        .map(|i| (i.wrapping_mul(37) & 0xff) as u8)
+        .collect();
+    let mut metadata = meta("range.bin", "application/octet-stream", ItemKind::Other);
+    metadata.chunk_size = Some(65_536);
+    let imported = vault
+        .import_item(&metadata, &mut Cursor::new(&data), &c)
+        .unwrap();
+    assert_eq!(imported.chunk_count, 2);
+
+    assert_eq!(
+        vault
+            .read_range(imported.file_id, 10, 25, &c)
+            .unwrap()
+            .as_slice(),
+        &data[10..35]
+    );
+    assert_eq!(
+        vault
+            .read_range(imported.file_id, 65_500, 1000, &c)
+            .unwrap()
+            .as_slice(),
+        &data[65_500..66_500]
+    );
+    assert!(
+        vault
+            .read_range(imported.file_id, 0, 0, &c)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        vault
+            .read_range(imported.file_id, data.len() as u64, 0, &c)
+            .unwrap()
+            .as_slice(),
+        &[] as &[u8]
+    );
+    assert!(matches!(
+        vault.read_range(imported.file_id, data.len() as u64, 1, &c),
+        Err(VaultError::MalformedChunk)
+    ));
+    assert!(matches!(
+        vault.read_range(imported.file_id, u64::MAX, 2, &c),
+        Err(VaultError::MalformedChunk)
+    ));
+    assert!(matches!(
+        vault.read_range([0x55; 16], 0, 1, &c),
+        Err(VaultError::NotFound)
+    ));
+}

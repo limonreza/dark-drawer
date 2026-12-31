@@ -86,3 +86,55 @@ doc = false
 bench = false
 
 [workspace]
+
+[dependencies.vault-media]
+path = "../crates/vault-media"
+
+[[bin]]
+name = "media_detect"
+path = "fuzz_targets/media_detect.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "jpeg"
+path = "fuzz_targets/jpeg.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "png"
+path = "fuzz_targets/png.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "webp"
+path = "fuzz_targets/webp.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "isobmff"
+path = "fuzz_targets/isobmff.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "mp3_tags"
+path = "fuzz_targets/mp3_tags.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "mp3_frames"
+path = "fuzz_targets/mp3_frames.rs"
+test = false
+doc = false
+bench = false

@@ -152,8 +152,11 @@ fn cli_end_to_end_phase1_and_phase2_features() {
     assert!(moved.contains("moved folder name=Photos"));
 
     let src = dir.path().join("photo.jpg");
-    let data = b"hello encrypted media world";
-    write_file(&src, data);
+    let data = fs::read(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../vault-media/tests/fixtures/cover.jpg"),
+    )
+    .unwrap();
+    write_file(&src, &data);
     let imports = run_ok(
         &[
             "import",
@@ -162,6 +165,8 @@ fn cli_end_to_end_phase1_and_phase2_features() {
             path_str(&src),
             "--folder",
             &photo_folder,
+            "--mode-b",
+            "--accept-metadata-warning",
         ],
         &format!("{PASS1}\n"),
     );
@@ -506,6 +511,8 @@ fn cli_exports_and_imports_all_bundle_kinds_and_negative_cases() {
         path_str(&source_paths[0]),
         path_str(&source_paths[1]),
         path_str(&source_paths[2]),
+        "--mode-b",
+        "--accept-metadata-warning",
     ];
     let imported = run_ok(&import_args, &format!("{PASS1}\n"));
     assert!(imported.contains("name=empty.bin"));
@@ -700,4 +707,104 @@ fn cli_exports_and_imports_all_bundle_kinds_and_negative_cases() {
     damaged_verify_args.extend(damaged_part_paths.iter().map(|p| path_str(p).to_string()));
     let damaged_verify_refs: Vec<&str> = damaged_verify_args.iter().map(String::as_str).collect();
     let _ = run_err(&damaged_verify_refs, &format!("{PASS1}\n"));
+}
+
+#[test]
+fn cli_phase3_mode_a_and_consent_flows() {
+    let dir = tempdir();
+    let vault = dir.path().join("vault");
+    let vault_s = path_str(&vault);
+    run_with_recovery(&["create", vault_s], PASS1, true);
+
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../vault-media/tests/fixtures");
+    let jpeg = dir.path().join("cover.jpg");
+    fs::copy(fixtures.join("cover.jpg"), &jpeg).unwrap();
+    let jpeg_s = path_str(&jpeg);
+
+    // Mode A is the default and scrubs metadata without extra flags.
+    let imported = run_ok(&["import", vault_s, jpeg_s], &format!("{PASS1}\n"));
+    let ids = ids_from(&imported, "imported ");
+    assert_eq!(ids.len(), 1);
+    let list = run_ok(&["list", vault_s], &format!("{PASS1}\n"));
+    assert!(list.contains("name=cover.jpg"));
+    assert!(list.contains("mime=image/jpeg"));
+    assert!(list.contains("kind=image"));
+    assert!(list.contains("scrub=mode-a"));
+
+    let exported = dir.path().join("cover-out.jpg");
+    run_ok(
+        &["export-item", vault_s, &ids[0], path_str(&exported)],
+        &format!("{PASS1}\n"),
+    );
+    let out = fs::read(&exported).unwrap();
+    assert!(!out.windows(14).any(|w| w == b"SECRET_ARTIST"));
+    assert!(!out.windows(14).any(|w| w == b"SECRET_COMMENT"));
+
+    // Unrecognized bytes fail closed in Mode A and are not stored.
+    let blob = dir.path().join("blob.bin");
+    write_file(&blob, b"not a recognized media format");
+    let blob_s = path_str(&blob);
+    let err = run_err(&["import", vault_s, blob_s], &format!("{PASS1}\n"));
+    assert!(err.contains("could not be scrubbed"));
+
+    // Mode B requires explicit agreement to the metadata warning.
+    let err = run_err(
+        &["import", vault_s, blob_s, "--mode-b"],
+        &format!("{PASS1}\n"),
+    );
+    assert!(err.contains("--accept-metadata-warning"));
+    let ok = run_ok(
+        &[
+            "import",
+            vault_s,
+            blob_s,
+            "--mode-b",
+            "--accept-metadata-warning",
+        ],
+        &format!("{PASS1}\n"),
+    );
+    assert!(ok.contains("name=blob.bin"));
+    let list = run_ok(&["list", vault_s], &format!("{PASS1}\n"));
+    assert!(list.contains("name=blob.bin"));
+    assert!(list.contains("mime=application/octet-stream"));
+    assert!(list.contains("kind=other"));
+    assert!(list.contains("scrub=mode-b"));
+
+    // HEIC/HEIF/AVIF Mode B needs the dedicated location-data consent.
+    let heic = dir.path().join("image.heic");
+    fs::copy(fixtures.join("image.heic"), &heic).unwrap();
+    let heic_s = path_str(&heic);
+    let err = run_err(
+        &[
+            "import",
+            vault_s,
+            heic_s,
+            "--mode-b",
+            "--accept-metadata-warning",
+        ],
+        &format!("{PASS1}\n"),
+    );
+    assert!(err.contains("HEIC"));
+    let ok = run_ok(
+        &[
+            "import",
+            vault_s,
+            heic_s,
+            "--mode-b",
+            "--accept-metadata-warning",
+            "--accept-heic-location-data",
+        ],
+        &format!("{PASS1}\n"),
+    );
+    assert!(ok.contains("name=image.heic"));
+    let list = run_ok(&["list", vault_s], &format!("{PASS1}\n"));
+    assert!(list.contains("name=image.heic"));
+    assert!(list.contains("mime=image/heic"));
+
+    // Consent flags are rejected with default Mode A.
+    let err = run_err(
+        &["import", vault_s, jpeg_s, "--accept-metadata-warning"],
+        &format!("{PASS1}\n"),
+    );
+    assert!(err.contains("only valid with --mode-b"));
 }
