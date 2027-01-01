@@ -117,6 +117,8 @@ fn create_import_range_thumbnail_export_verify_import_delete_lock() {
 
     let items = vault.list_items(None).unwrap();
     assert_eq!(items.len(), 1);
+    // A freshly created vault has no folders; the read-only listing maps cleanly.
+    assert!(vault.list_folders(None).unwrap().is_empty());
     let info = &items[0];
     assert_eq!(info.file_id, imported.file_id);
     assert_eq!(info.name, b"holiday.jpg");

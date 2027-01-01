@@ -11,8 +11,8 @@ callbacks, contains panics and maps errors to stable redacted codes.
   `verify_bundle_full`.
 - `Vault` object: `lock`, `is_locked`, `is_read_only`, `change_passphrase`,
   `reset_passphrase_with_recovery`, `rotate_recovery_key`, `import_file`,
-  `list_items`, `read_range`, `delete_item`, `set_thumbnail`, `get_thumbnail`,
-  `export_bundle`.
+  `list_items`, `list_folders`, `read_range`, `delete_item`, `set_thumbnail`,
+  `get_thumbnail`, `export_bundle`.
 - `CancelToken` object with sticky `cancel()` / `is_cancelled()`.
 - Foreign traits `ProgressListener` (coarse phase/byte progress) and
   `RecoveryConfirmer` (receives a new recovery mnemonic once as bytes; returning

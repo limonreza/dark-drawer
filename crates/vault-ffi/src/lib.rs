@@ -419,6 +419,18 @@ pub enum BundleSourceInput {
     },
 }
 
+/// One folder in the vault tree, used by native shells to render Albums.
+/// Folder and parent IDs are raw 16-byte identifiers; names are UTF-8 bytes.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FolderInfo {
+    /// Unique folder ID.
+    pub folder_id: Vec<u8>,
+    /// Parent folder ID, or `None` for a top-level folder.
+    pub parent_id: Option<Vec<u8>>,
+    /// Folder name bytes.
+    pub name: Vec<u8>,
+}
+
 /// Result of importing one item.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct ImportResult {
@@ -855,6 +867,29 @@ impl Vault {
                 });
             }
             Ok(out)
+        })
+    }
+
+    /// List all folders in the vault tree (Albums). Folder names are bytes.
+    /// Read-only; this does not create or modify folders.
+    pub fn list_folders(
+        &self,
+        cancel: Option<Arc<CancelToken>>,
+    ) -> Result<Vec<FolderInfo>, FfiError> {
+        guard(|| {
+            let session = self.session()?;
+            let token = token_from(cancel);
+            token.check()?;
+            let manifest = session.manifest()?;
+            Ok(manifest
+                .folders
+                .iter()
+                .map(|folder| FolderInfo {
+                    folder_id: folder.folder_id.to_vec(),
+                    parent_id: folder.parent_id.map(|id| id.to_vec()),
+                    name: folder.name.clone().into_bytes(),
+                })
+                .collect())
         })
     }
 

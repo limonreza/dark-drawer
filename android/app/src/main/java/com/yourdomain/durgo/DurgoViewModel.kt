@@ -77,6 +77,7 @@ sealed interface AppScreen {
 
 data class GalleryItem(
   val id: String,
+  val folderId: String?,
   val name: String,
   val mime: String,
   val kind: MediaKind,
@@ -107,8 +108,22 @@ data class ViewerState(
   val error: String? = null,
 )
 
+data class FolderItem(
+  val id: String,
+  val parentId: String?,
+  val name: String,
+)
+
+enum class GalleryTab { PHOTOS, ALBUMS, FILES }
+
+enum class AppPanel { BACKUP, SECURITY }
+
 data class GalleryUiState(
   val items: List<GalleryItem> = emptyList(),
+  val folders: List<FolderItem> = emptyList(),
+  val tab: GalleryTab = GalleryTab.PHOTOS,
+  val openFolderId: String? = null,
+  val panel: AppPanel? = null,
   val loading: Boolean = false,
   val notice: String? = null,
   val importing: Boolean = false,
@@ -131,6 +146,7 @@ private sealed interface FileImport {
 
 class DurgoViewModel(application: Application) : AndroidViewModel(application) {
   private val vaultDir = File(application.filesDir, "vault")
+  private val recency = GalleryRecencyStore(application)
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
   private val _screen = MutableStateFlow<AppScreen>(initialScreen())
@@ -640,6 +656,9 @@ class DurgoViewModel(application: Application) : AndroidViewModel(application) {
   private suspend fun loadGalleryItems(vault: Vault, cancel: CancelToken? = null): List<GalleryItem>? {
     return try {
       val raw: List<ItemInfo> = vault.listItems(cancel)
+      // The manifest stores items sorted by random file ID, not addition time.
+      // Apply the device-local recency order (newest first); see GalleryRecencyStore.
+      val orders = recency.ordersFor(raw.map { bytesToHex(it.fileId) })
       raw.map { info ->
         val thumbnail = if (info.hasThumbnail) {
           try {
@@ -653,6 +672,7 @@ class DurgoViewModel(application: Application) : AndroidViewModel(application) {
         }
         GalleryItem(
           id = bytesToHex(info.fileId),
+          folderId = info.folderId?.let { bytesToHex(it) },
           name = info.name.toString(Charsets.UTF_8),
           mime = info.mime,
           kind = info.kind,
@@ -663,21 +683,61 @@ class DurgoViewModel(application: Application) : AndroidViewModel(application) {
           durationMs = info.durationMs?.toLong() ?: 0L,
           thumbnail = thumbnail,
         )
-      }
+      }.sortedByDescending { orders[it.id] ?: 0L }
     } catch (_: Throwable) {
       null
+    }
+  }
+
+  private suspend fun loadFolders(vault: Vault): List<FolderItem> {
+    return try {
+      vault.listFolders(null).map { folder ->
+        FolderItem(
+          id = bytesToHex(folder.folderId),
+          parentId = folder.parentId?.let { bytesToHex(it) },
+          name = folder.name.toString(Charsets.UTF_8),
+        )
+      }
+    } catch (_: Throwable) {
+      emptyList()
     }
   }
 
   private fun refreshGallery(vault: Vault, id: Long) {
     scope.launch(Dispatchers.IO) {
       val items = loadGalleryItems(vault) ?: return@launch
+      val folders = loadFolders(vault)
       withContext(Dispatchers.Main.immediate) {
         if (id == operationId && activeVault === vault) {
-          _gallery.update { it.copy(items = items, loading = false) }
+          _gallery.update { it.copy(items = items, folders = folders, loading = false) }
         }
       }
     }
+  }
+
+  fun selectTab(tab: GalleryTab) {
+    _gallery.update { current ->
+      current.copy(
+        tab = tab,
+        openFolderId = if (tab == GalleryTab.ALBUMS) current.openFolderId else null,
+      )
+    }
+  }
+
+  fun openAlbum(folderId: String) {
+    _gallery.update { it.copy(tab = GalleryTab.ALBUMS, openFolderId = folderId) }
+  }
+
+  fun closeAlbum() {
+    _gallery.update { it.copy(openFolderId = null) }
+  }
+
+  fun openPanel(panel: AppPanel) {
+    _gallery.update { it.copy(panel = panel) }
+  }
+
+  fun closePanel() {
+    _gallery.update { it.copy(panel = null) }
   }
 
   private fun queryDisplayName(context: Context, uri: Uri): String {
@@ -881,6 +941,7 @@ class DurgoViewModel(application: Application) : AndroidViewModel(application) {
             when (outcome) {
               is FileImport.Imported -> {
                 imported += 1
+                recency.markNewest(bytesToHex(outcome.result.fileId))
                 generateThumbnail(vault, outcome.result, token)
               }
               FileImport.Skipped -> skipped += 1
