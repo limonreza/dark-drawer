@@ -22,10 +22,11 @@ import uniffi.vault_ffi.RecoveryConfirmer
 import uniffi.vault_ffi.Vault
 import uniffi.vault_ffi.createVault
 import uniffi.vault_ffi.unlockWithPassphrase
+import uniffi.vault_ffi.unlockWithRecoveryKey
 
 sealed interface AppScreen {
   data class Create(
-    val passphrase: String = "",
+    val password: String = "",
     val confirm: String = "",
     val busy: Boolean = false,
     val error: String? = null,
@@ -39,10 +40,18 @@ sealed interface AppScreen {
   ) : AppScreen
 
   data class Unlock(
-    val passphrase: String = "",
+    val password: String = "",
     val busy: Boolean = false,
     val error: String? = null,
     val showMemoryPrompt: Boolean = false,
+  ) : AppScreen
+
+  data class Recover(
+    val recoveryWords: String = "",
+    val password: String = "",
+    val confirm: String = "",
+    val busy: Boolean = false,
+    val error: String? = null,
   ) : AppScreen
 
   data class Unlocked(val message: String) : AppScreen
@@ -94,10 +103,10 @@ class DurgoViewModel(application: Application) : AndroidViewModel(application) {
     operationId += 1
   }
 
-  fun onPassphraseChanged(value: String) {
+  fun onPasswordChanged(value: String) {
     val state = _screen.value as? AppScreen.Create ?: return
     if (!state.busy) {
-      _screen.value = state.copy(passphrase = value, error = null)
+      _screen.value = state.copy(password = value, error = null)
     }
   }
 
@@ -111,11 +120,11 @@ class DurgoViewModel(application: Application) : AndroidViewModel(application) {
   fun createVault() {
     val state = _screen.value as? AppScreen.Create ?: return
     if (state.busy) return
-    val passphrase = state.passphrase
+    val password = state.password
     val validation = when {
-      passphrase.codePointCount(0, passphrase.length) < 12 -> "Use at least 12 characters."
-      passphrase != state.confirm -> "The passphrases do not match."
-      passphrase.toByteArray(Charsets.UTF_8).size > 4096 -> "That passphrase is too long."
+      password.codePointCount(0, password.length) < 12 -> "Use at least 12 characters."
+      password != state.confirm -> "The passwords do not match."
+      password.toByteArray(Charsets.UTF_8).size > 4096 -> "That password is too long."
       vaultDir.exists() -> "A vault already exists on this device. Unlock it instead."
       else -> null
     }
@@ -124,7 +133,7 @@ class DurgoViewModel(application: Application) : AndroidViewModel(application) {
       return
     }
 
-    val passphraseBytes = passphrase.toByteArray(Charsets.UTF_8)
+    val passwordBytes = password.toByteArray(Charsets.UTF_8)
     _screen.value = AppScreen.Create(busy = true, vaultExists = false)
     val id = nextOperation()
     val token = CancelToken()
@@ -157,7 +166,7 @@ class DurgoViewModel(application: Application) : AndroidViewModel(application) {
       try {
         val vault = createVault(
           destinationPath = vaultDir.absolutePath,
-          passphrase = passphraseBytes,
+          passphrase = passwordBytes,
           confirmer = confirmer,
           cancel = token,
           progress = progress,
@@ -199,7 +208,7 @@ class DurgoViewModel(application: Application) : AndroidViewModel(application) {
           }
         }
       } finally {
-        passphraseBytes.fill(0)
+        passwordBytes.fill(0)
       }
     }
   }
@@ -234,22 +243,160 @@ class DurgoViewModel(application: Application) : AndroidViewModel(application) {
     _screen.value = AppScreen.Unlock()
   }
 
-  fun onUnlockPassphraseChanged(value: String) {
+  fun showRecoveryReset() {
+    val state = _screen.value as? AppScreen.Unlock ?: return
+    if (state.busy) return
+    _screen.value = AppScreen.Recover()
+  }
+
+  fun onRecoveryWordsChanged(value: String) {
+    val state = _screen.value as? AppScreen.Recover ?: return
+    if (!state.busy) {
+      _screen.value = state.copy(recoveryWords = value, error = null)
+    }
+  }
+
+  fun onRecoverPasswordChanged(value: String) {
+    val state = _screen.value as? AppScreen.Recover ?: return
+    if (!state.busy) {
+      _screen.value = state.copy(password = value, error = null)
+    }
+  }
+
+  fun onRecoverConfirmChanged(value: String) {
+    val state = _screen.value as? AppScreen.Recover ?: return
+    if (!state.busy) {
+      _screen.value = state.copy(confirm = value, error = null)
+    }
+  }
+
+  fun recoverWithWords() {
+    val state = _screen.value as? AppScreen.Recover ?: return
+    if (state.busy) return
+    val words = state.recoveryWords.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
+    val normalizedRecovery = words.joinToString(" ").lowercase()
+    val password = state.password
+    val validation = when {
+      words.isEmpty() -> "Enter your 24 recovery words."
+      words.size != 24 -> "Enter all 24 recovery words."
+      password.codePointCount(0, password.length) < 12 -> "Use at least 12 characters."
+      password != state.confirm -> "The passwords do not match."
+      password.toByteArray(Charsets.UTF_8).size > 4096 -> "That password is too long."
+      !vaultDir.exists() -> "No vault exists on this device yet."
+      else -> null
+    }
+    if (validation != null) {
+      _screen.value = state.copy(error = validation)
+      return
+    }
+
+    val recoveryBytes = normalizedRecovery.toByteArray(Charsets.UTF_8)
+    val passwordBytes = password.toByteArray(Charsets.UTF_8)
+    _screen.value = AppScreen.Recover(busy = true)
+    val id = nextOperation()
+    val token = CancelToken()
+    activeToken = token
+
+    scope.launch(Dispatchers.IO) {
+      var opened: Vault? = null
+      try {
+        val vault = unlockWithRecoveryKey(
+          vaultDir = vaultDir.absolutePath,
+          recoveryKey = recoveryBytes,
+          cancel = token,
+          progress = null,
+        )
+        opened = vault
+        vault.resetPassphraseWithRecovery(
+          recoveryKey = recoveryBytes,
+          newPassphrase = passwordBytes,
+          cancel = token,
+        )
+        withContext(Dispatchers.Main.immediate) {
+          if (id == operationId) {
+            activeVault = vault
+            activeToken = null
+            _screen.value = AppScreen.Unlocked("Your password was changed and your vault is unlocked.")
+          } else {
+            try {
+              vault.lock()
+            } catch (_: Throwable) {
+              // Session is dropped; keys are zeroized on drop.
+            }
+          }
+        }
+      } catch (error: FfiException) {
+        try {
+          opened?.lock()
+        } catch (_: Throwable) {
+          // Session is dropped; keys are zeroized on drop.
+        }
+        withContext(Dispatchers.Main.immediate) {
+          if (id == operationId) {
+            activeToken = null
+            _screen.value = when (error) {
+              is FfiException.Cancelled -> AppScreen.Recover()
+              else -> AppScreen.Recover(error = readableRecoverError(error))
+            }
+          }
+        }
+      } catch (_: Throwable) {
+        try {
+          opened?.lock()
+        } catch (_: Throwable) {
+          // Session is dropped; keys are zeroized on drop.
+        }
+        withContext(Dispatchers.Main.immediate) {
+          if (id == operationId) {
+            activeToken = null
+            _screen.value = AppScreen.Recover(error = "Could not recover the vault.")
+          }
+        }
+      } finally {
+        recoveryBytes.fill(0)
+        passwordBytes.fill(0)
+      }
+    }
+  }
+
+  fun cancelRecover() {
+    cancelInflight()
+    _screen.value = AppScreen.Unlock()
+  }
+
+  private fun readableRecoverError(error: FfiException): String = when (error) {
+    is FfiException.InvalidRecoveryPhrase,
+    is FfiException.WrongCredentialOrDamagedHeader,
+    is FfiException.HeaderIntegrity,
+    is FfiException.MalformedHeader,
+    -> "Couldn't recover. Check the 24 recovery words. If they are correct, the vault may be damaged."
+    else -> readableError(error.message, "Could not recover the vault.")
+  }
+
+  fun onUnlockPasswordChanged(value: String) {
     val state = _screen.value as? AppScreen.Unlock ?: return
     if (!state.busy) {
-      _screen.value = state.copy(passphrase = value, error = null)
+      _screen.value = state.copy(password = value, error = null)
     }
+  }
+
+  private fun readableUnlockError(error: FfiException): String = when (error) {
+    is FfiException.WrongCredentialOrDamagedHeader,
+    is FfiException.HeaderIntegrity,
+    is FfiException.MalformedHeader,
+    -> "Couldn't unlock. Check your password. If it is correct, the vault may be damaged."
+    else -> readableError(error.message, "Could not unlock the vault.")
   }
 
   fun unlock(allowHighMemory: Boolean = false) {
     val state = _screen.value as? AppScreen.Unlock ?: return
     if (state.busy) return
-    val passphrase = state.passphrase
-    if (passphrase.isEmpty()) {
-      _screen.value = state.copy(error = "Enter your passphrase.", showMemoryPrompt = false)
+    val password = state.password
+    if (password.isEmpty()) {
+      _screen.value = state.copy(error = "Enter your password.", showMemoryPrompt = false)
       return
     }
-    val passphraseBytes = passphrase.toByteArray(Charsets.UTF_8)
+    val passwordBytes = password.toByteArray(Charsets.UTF_8)
     _screen.value = AppScreen.Unlock(busy = true)
     val id = nextOperation()
     val token = CancelToken()
@@ -259,7 +406,7 @@ class DurgoViewModel(application: Application) : AndroidViewModel(application) {
       try {
         val vault = unlockWithPassphrase(
           vaultDir = vaultDir.absolutePath,
-          passphrase = passphraseBytes,
+          passphrase = passwordBytes,
           allowHighMemoryKdf = allowHighMemory,
           cancel = token,
           progress = null,
@@ -279,12 +426,12 @@ class DurgoViewModel(application: Application) : AndroidViewModel(application) {
             activeToken = null
             _screen.value = when (error) {
               is FfiException.KdfMemoryExceeded -> AppScreen.Unlock(
-                passphrase = passphrase,
+                password = password,
                 showMemoryPrompt = true,
               )
               is FfiException.Cancelled -> AppScreen.Unlock()
               else -> AppScreen.Unlock(
-                error = readableError(error.message, "Could not unlock the vault."),
+                error = readableUnlockError(error),
               )
             }
           }
@@ -297,7 +444,7 @@ class DurgoViewModel(application: Application) : AndroidViewModel(application) {
           }
         }
       } finally {
-        passphraseBytes.fill(0)
+        passwordBytes.fill(0)
       }
     }
   }

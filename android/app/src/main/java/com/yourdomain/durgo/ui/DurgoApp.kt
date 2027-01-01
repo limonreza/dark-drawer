@@ -14,13 +14,15 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -51,6 +53,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.semantics
@@ -85,6 +89,7 @@ fun DurgoApp(viewModel: DurgoViewModel) {
         is AppScreen.Create -> CreateVaultScreen(current, viewModel)
         is AppScreen.Recovery -> RecoveryScreen(current, viewModel)
         is AppScreen.Unlock -> UnlockScreen(current, viewModel)
+        is AppScreen.Recover -> RecoverScreen(current, viewModel)
         is AppScreen.Unlocked -> UnlockedScreen(current, viewModel)
       }
     }
@@ -147,7 +152,7 @@ private fun NoteCard(text: String, warning: Boolean = false, modifier: Modifier 
 }
 
 @Composable
-private fun PassphraseField(
+private fun PasswordField(
   value: String,
   onValueChange: (String) -> Unit,
   label: String,
@@ -200,7 +205,8 @@ private fun PrimaryButton(
   Button(
     onClick = onClick,
     enabled = enabled && !busy,
-    modifier = modifier.fillMaxWidth().height(54.dp),
+    modifier = modifier.fillMaxWidth().heightIn(min = 54.dp),
+    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 14.dp),
     shape = RoundedCornerShape(16.dp),
     colors = ButtonDefaults.buttonColors(
       containerColor = Sage,
@@ -241,28 +247,28 @@ private fun CreateVaultScreen(state: AppScreen.Create, viewModel: DurgoViewModel
     )
     Spacer(Modifier.height(24.dp))
     NoteCard(
-      text = "Your passphrase cannot be reset. If you forget it, your 24-word recovery key is the only way back in.",
+      text = "If you forget your password, you need your 24 recovery words to set a new one. If you lose both, your files cannot be recovered.",
       warning = true,
     )
     Spacer(Modifier.height(20.dp))
-    PassphraseField(
-      value = state.passphrase,
-      onValueChange = viewModel::onPassphraseChanged,
-      label = "Passphrase",
+    PasswordField(
+      value = state.password,
+      onValueChange = viewModel::onPasswordChanged,
+      label = "Password",
       enabled = !state.busy,
-      modifier = Modifier.testTag("create_passphrase"),
+      modifier = Modifier.testTag("create_password"),
     )
     Spacer(Modifier.height(4.dp))
     Text(
-      text = "At least 12 characters. Spaces and symbols are welcome.",
+      text = "At least 12 characters. A few random words works well.",
       style = MaterialTheme.typography.bodyMedium,
       color = MistMuted,
     )
     Spacer(Modifier.height(12.dp))
-    PassphraseField(
+    PasswordField(
       value = state.confirm,
       onValueChange = viewModel::onConfirmChanged,
-      label = "Confirm passphrase",
+      label = "Confirm password",
       enabled = !state.busy,
       imeAction = ImeAction.Done,
       onDone = {
@@ -333,7 +339,7 @@ private fun RecoveryScreen(state: AppScreen.Recovery, viewModel: DurgoViewModel)
     )
     Spacer(Modifier.height(10.dp))
     Text(
-      text = "This recovery key is shown once. It is the only way back in if you forget your passphrase.",
+      text = "This recovery key is shown once. It is the only way back in if you forget your password.",
       style = MaterialTheme.typography.bodyLarge,
       color = MistMuted,
     )
@@ -343,14 +349,17 @@ private fun RecoveryScreen(state: AppScreen.Recovery, viewModel: DurgoViewModel)
       warning = true,
     )
     Spacer(Modifier.height(18.dp))
+    val largeText = LocalDensity.current.fontScale >= 1.35f
+    val narrowScreen = LocalConfiguration.current.screenWidthDp < 340
+    val columns = if (largeText || narrowScreen) 1 else 2
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-      state.words.chunked(2).forEachIndexed { rowIndex, pair ->
+      state.words.chunked(columns).forEachIndexed { rowIndex, pair ->
         Row(
           modifier = Modifier.fillMaxWidth(),
           horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
           pair.forEachIndexed { columnIndex, word ->
-            val index = rowIndex * 2 + columnIndex
+            val index = rowIndex * columns + columnIndex
             Surface(
               modifier = Modifier.weight(1f),
               shape = RoundedCornerShape(12.dp),
@@ -365,7 +374,7 @@ private fun RecoveryScreen(state: AppScreen.Recovery, viewModel: DurgoViewModel)
                   text = (index + 1).toString().padStart(2, '0'),
                   style = MaterialTheme.typography.labelMedium,
                   color = MistMuted,
-                  modifier = Modifier.width(24.dp),
+                  modifier = Modifier.widthIn(min = 24.dp).padding(end = 8.dp),
                 )
                 Text(
                   text = word,
@@ -378,7 +387,9 @@ private fun RecoveryScreen(state: AppScreen.Recovery, viewModel: DurgoViewModel)
               }
             }
           }
-          if (pair.size == 1) Spacer(Modifier.weight(1f))
+          if (pair.size < columns) {
+            repeat(columns - pair.size) { Spacer(Modifier.weight(1f)) }
+          }
         }
       }
     }
@@ -469,23 +480,23 @@ private fun UnlockScreen(state: AppScreen.Unlock, viewModel: DurgoViewModel) {
     )
     Spacer(Modifier.height(10.dp))
     Text(
-      text = "Enter your passphrase to unlock the vault stored on this device.",
+      text = "Enter your password to unlock the vault stored on this device.",
       style = MaterialTheme.typography.bodyLarge,
       color = MistMuted,
     )
     Spacer(Modifier.height(24.dp))
     NoteCard(
-      text = "The vault locks automatically when you leave the app. Your passphrase is never stored or sent anywhere.",
+      text = "The vault locks automatically when you leave the app. Your password is never stored or sent anywhere.",
     )
     Spacer(Modifier.height(20.dp))
-    PassphraseField(
-      value = state.passphrase,
-      onValueChange = viewModel::onUnlockPassphraseChanged,
-      label = "Passphrase",
+    PasswordField(
+      value = state.password,
+      onValueChange = viewModel::onUnlockPasswordChanged,
+      label = "Password",
       enabled = !state.busy,
       imeAction = ImeAction.Done,
       onDone = viewModel::unlock,
-      modifier = Modifier.testTag("unlock_passphrase"),
+      modifier = Modifier.testTag("unlock_password"),
     )
     if (state.error != null) {
       Spacer(Modifier.height(12.dp))
@@ -507,7 +518,7 @@ private fun UnlockScreen(state: AppScreen.Unlock, viewModel: DurgoViewModel) {
     if (state.busy) {
       Spacer(Modifier.height(10.dp))
       Text(
-        text = "Checking your passphrase and decrypting the vault…",
+        text = "Checking your password and decrypting the vault…",
         style = MaterialTheme.typography.bodyMedium,
         color = MistMuted,
         textAlign = TextAlign.Center,
@@ -519,6 +530,124 @@ private fun UnlockScreen(state: AppScreen.Unlock, viewModel: DurgoViewModel) {
       ) {
         Text("Cancel", color = MistMuted)
       }
+    }
+    if (!state.busy) {
+      TextButton(
+        onClick = viewModel::showRecoveryReset,
+        modifier = Modifier.testTag("unlock_forgot"),
+      ) {
+        Text("Forgot password?", color = Sage)
+      }
+    }
+    Spacer(Modifier.height(24.dp))
+  }
+}
+
+@Composable
+private fun RecoverScreen(state: AppScreen.Recover, viewModel: DurgoViewModel) {
+  val focusManager = LocalFocusManager.current
+  BackHandler { if (!state.busy) viewModel.cancelRecover() }
+  ScreenFrame {
+    Spacer(Modifier.height(12.dp))
+    BrandMark()
+    Spacer(Modifier.height(28.dp))
+    Text(
+      text = "Recover\nyour vault.",
+      style = MaterialTheme.typography.headlineLarge,
+      color = Mist,
+    )
+    Spacer(Modifier.height(10.dp))
+    Text(
+      text = "Enter your 24 recovery words, then choose a new password.",
+      style = MaterialTheme.typography.bodyLarge,
+      color = MistMuted,
+    )
+    Spacer(Modifier.height(20.dp))
+    NoteCard(
+      text = "Older copies of your vault or exported bundles may still open with your old password. Your recovery words stay the same.",
+      warning = true,
+    )
+    Spacer(Modifier.height(18.dp))
+    OutlinedTextField(
+      value = state.recoveryWords,
+      onValueChange = viewModel::onRecoveryWordsChanged,
+      modifier = Modifier.fillMaxWidth().testTag("recover_words"),
+      enabled = !state.busy,
+      minLines = 3,
+      maxLines = 6,
+      label = { Text("24 recovery words") },
+      placeholder = { Text("word one word two …", color = MistMuted) },
+      shape = RoundedCornerShape(14.dp),
+      colors = OutlinedTextFieldDefaults.colors(
+        focusedBorderColor = Sage,
+        focusedLabelColor = Sage,
+        cursorColor = Sage,
+        unfocusedBorderColor = OutlineSoft,
+        disabledBorderColor = OutlineSoft.copy(alpha = 0.5f),
+        focusedContainerColor = SurfaceSoft.copy(alpha = 0.45f),
+        unfocusedContainerColor = SurfaceSoft.copy(alpha = 0.25f),
+        focusedTextColor = Mist,
+        unfocusedTextColor = Mist,
+        focusedPlaceholderColor = MistMuted,
+      ),
+    )
+    Spacer(Modifier.height(14.dp))
+    PasswordField(
+      value = state.password,
+      onValueChange = viewModel::onRecoverPasswordChanged,
+      label = "New password",
+      enabled = !state.busy,
+      modifier = Modifier.testTag("recover_password"),
+    )
+    Spacer(Modifier.height(12.dp))
+    PasswordField(
+      value = state.confirm,
+      onValueChange = viewModel::onRecoverConfirmChanged,
+      label = "Confirm new password",
+      enabled = !state.busy,
+      imeAction = ImeAction.Done,
+      onDone = {
+        focusManager.clearFocus()
+        viewModel.recoverWithWords()
+      },
+      modifier = Modifier.testTag("recover_confirm"),
+    )
+    if (state.error != null) {
+      Spacer(Modifier.height(12.dp))
+      Text(
+        text = state.error,
+        modifier = Modifier.testTag("recover_error"),
+        style = MaterialTheme.typography.bodyMedium,
+        color = ErrorSoft,
+      )
+    }
+    Spacer(Modifier.height(22.dp))
+    PrimaryButton(
+      text = if (state.busy) "Setting new password…" else "Set new password",
+      onClick = {
+        focusManager.clearFocus()
+        viewModel.recoverWithWords()
+      },
+      enabled = !state.busy,
+      busy = state.busy,
+      modifier = Modifier.testTag("recover_submit"),
+    )
+    if (state.busy) {
+      Spacer(Modifier.height(10.dp))
+      TextButton(
+        onClick = viewModel::cancelRecover,
+        modifier = Modifier.testTag("recover_cancel"),
+      ) {
+        Text("Cancel", color = MistMuted)
+      }
+    }
+    Spacer(Modifier.height(18.dp))
+    TextButton(
+      onClick = viewModel::cancelRecover,
+      enabled = !state.busy,
+      modifier = Modifier.testTag("recover_back"),
+    ) {
+      Text("Back to unlock", color = Sage)
     }
     Spacer(Modifier.height(24.dp))
   }
@@ -570,7 +699,7 @@ private fun UnlockedScreen(state: AppScreen.Unlocked, viewModel: DurgoViewModel)
     )
     Spacer(Modifier.height(18.dp))
     NoteCard(
-      text = "Gallery, import and secure playback arrive in the next screen group. For now, lock the vault and try unlocking it with your passphrase.",
+      text = "For now, lock the vault and try unlocking it with your password.",
       modifier = Modifier.widthIn(max = 440.dp),
     )
     Spacer(Modifier.weight(1f))
@@ -579,8 +708,9 @@ private fun UnlockedScreen(state: AppScreen.Unlocked, viewModel: DurgoViewModel)
       modifier = Modifier
         .widthIn(max = 520.dp)
         .fillMaxWidth()
-        .height(52.dp)
+        .heightIn(min = 52.dp)
         .testTag("lock_vault"),
+      contentPadding = PaddingValues(horizontal = 20.dp, vertical = 14.dp),
       shape = RoundedCornerShape(16.dp),
       border = BorderStroke(1.dp, OutlineSoft),
       colors = ButtonDefaults.outlinedButtonColors(contentColor = Sage),

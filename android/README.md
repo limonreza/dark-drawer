@@ -1,7 +1,7 @@
 # Durgo Android app
 
 Phase 5 Android shell, first screen group: create a vault, show and confirm the
-24 recovery words, lock, and unlock with the passphrase. Gallery, import,
+24 recovery words, lock, and unlock with the password. Gallery, import,
 playback and backup screens are not part of this group yet.
 
 The app is Kotlin + Jetpack Compose (Media3 is wired in for later local-only
@@ -53,13 +53,15 @@ Install on a running emulator/device:
 
 ## First-run flow
 
-1. Choose a passphrase of at least 12 characters and confirm it, then tap
+1. Choose a password of at least 12 characters and confirm it, then tap
    **Create vault**.
 2. Write down the 24 recovery words shown once, tick the confirmation box and
    tap **Confirm & finish**. Cancelling or leaving the app during this screen
    discards the pending vault.
 3. The screen shows **Vault unlocked**. Tap **Lock vault** and unlock with the
-   passphrase. Switching apps or sending the app to the background locks it.
+   password. Switching apps or sending the app to the background locks it.
+4. On the unlock screen, **Forgot password?** opens the recovery flow: enter
+   the 24 recovery words and choose a new password.
 
 ## Notes for developers
 
@@ -68,7 +70,7 @@ Install on a running emulator/device:
   ```sh
   llvm-readelf -l app/build/generated/jniLibs/arm64-v8a/libvault_ffi.so | grep LOAD
   ```
-- Passphrases and recovery words are passed to UniFFI as `ByteArray` and are
+- Passwords and recovery words are passed to UniFFI as `ByteArray` and are
   never logged. The recovery mnemonic goes through the FFI `RecoveryConfirmer`
   callback and is only kept in memory for the confirmation screen.
 - `KdfMemoryExceeded` from a high-memory vault is surfaced as an explicit
