@@ -115,6 +115,7 @@ android {
     versionCode = 1
     versionName = "0.1.0"
     resValue("string", "app_name", brandingDisplayName)
+    testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
 
   buildTypes {
@@ -186,6 +187,15 @@ dependencies {
 
   implementation(libs.androidx.media3.exoplayer)
   implementation(libs.androidx.media3.ui)
+
+  androidTestImplementation(composeBom)
+  androidTestImplementation(libs.androidx.compose.ui)
+  androidTestImplementation(libs.androidx.compose.material3)
+  androidTestImplementation(libs.androidx.compose.ui.test.junit4)
+  androidTestImplementation(libs.androidx.test.ext.junit)
+  androidTestImplementation(libs.androidx.test.runner)
+  androidTestImplementation(libs.androidx.test.espresso.core)
+  debugImplementation(libs.androidx.compose.ui.test.manifest)
 
   // JNA AAR ships the Android native dispatch libraries used by UniFFI Kotlin bindings.
   implementation("${libs.jna.get().module}:${libs.jna.get().versionConstraint.requiredVersion}@aar")
