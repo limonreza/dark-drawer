@@ -8,6 +8,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.lifecycle.AndroidViewModel
 import java.io.File
+import java.io.IOException
 import java.util.Locale
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -21,8 +22,14 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import uniffi.vault_ffi.BundleFormat
+import uniffi.vault_ffi.BundleSourceInput
 import uniffi.vault_ffi.CancelToken
 import uniffi.vault_ffi.FfiException
+import uniffi.vault_ffi.VaultCredential
+import uniffi.vault_ffi.importBundle
+import uniffi.vault_ffi.verifyBundleFull
+import uniffi.vault_ffi.verifyBundleQuick
 import uniffi.vault_ffi.ImportPolicy
 import uniffi.vault_ffi.ImportResult
 import uniffi.vault_ffi.ItemInfo
@@ -62,6 +69,7 @@ sealed interface AppScreen {
     val busy: Boolean = false,
     val error: String? = null,
     val showMemoryPrompt: Boolean = false,
+    val info: String? = null,
   ) : AppScreen
 
   data class Recover(
@@ -118,6 +126,25 @@ enum class GalleryTab { PHOTOS, ALBUMS, FILES }
 
 enum class AppPanel { BACKUP, SECURITY }
 
+enum class BackupBusyKind { EXPORT, QUICK_VERIFY, FULL_VERIFY, RESTORE }
+
+enum class BackupFormatChoice { ARCHIVE, FOLDER, PARTS }
+
+data class BackupUiState(
+  val busy: Boolean = false,
+  val busyKind: BackupBusyKind? = null,
+  val headline: String = "",
+  val completed: ULong = 0u,
+  val total: ULong? = null,
+  val quickResult: String? = null,
+  val fullResult: String? = null,
+  val result: String? = null,
+  val error: String? = null,
+  val restoreSucceeded: Boolean = false,
+) {
+  val indeterminate: Boolean get() = total == null || total == 0uL
+}
+
 data class GalleryUiState(
   val items: List<GalleryItem> = emptyList(),
   val folders: List<FolderItem> = emptyList(),
@@ -155,6 +182,15 @@ class DurgoViewModel(application: Application) : AndroidViewModel(application) {
   private val _gallery = MutableStateFlow(GalleryUiState())
   val gallery: StateFlow<GalleryUiState> = _gallery.asStateFlow()
 
+  private val _backup = MutableStateFlow(BackupUiState())
+  val backup: StateFlow<BackupUiState> = _backup.asStateFlow()
+
+  private val _welcomeRestore = MutableStateFlow(false)
+  val welcomeRestore: StateFlow<Boolean> = _welcomeRestore.asStateFlow()
+
+  @Volatile
+  private var backupToken: CancelToken? = null
+
   @Volatile
   private var operationId: Long = 0L
 
@@ -188,6 +224,15 @@ class DurgoViewModel(application: Application) : AndroidViewModel(application) {
 
   init {
     cleanStaleImportFiles(application)
+    BackupStorage.cleanStaleStaging(application)
+  }
+
+  fun showWelcomeRestore() {
+    _welcomeRestore.value = true
+  }
+
+  fun hideWelcomeRestore() {
+    if (!_backup.value.busy) _welcomeRestore.value = false
   }
 
   private fun initialScreen(): AppScreen =
@@ -1235,6 +1280,267 @@ class DurgoViewModel(application: Application) : AndroidViewModel(application) {
   /** Release the player and reset state when locking the vault. */
   private fun stopPlayer() {
     closePlayer()
+  }
+
+  // ── Backup: export, verify and restore ─────────────────────────────────
+
+  fun cancelBackup() {
+    backupToken?.cancel()
+  }
+
+  fun clearBackupResult() {
+    _backup.update { BackupUiState() }
+  }
+
+  private fun backupProgressListener(): ProgressListener = object : ProgressListener {
+    override fun onProgress(progress: Progress) {
+      _backup.update {
+        it.copy(completed = progress.completed, total = progress.total ?: it.total)
+      }
+    }
+  }
+
+  fun exportBackup(format: BackupFormatChoice, destination: Uri, partSizeBytes: Long?) {
+    val vault = activeVault ?: return
+    if (_backup.value.busy) return
+    val token = CancelToken()
+    backupToken = token
+    _backup.value = BackupUiState(
+      busy = true,
+      busyKind = BackupBusyKind.EXPORT,
+      headline = "Preparing encrypted backup…",
+    )
+    val app = getApplication<Application>()
+    val id = operationId
+    scope.launch(Dispatchers.IO) {
+      val stageDir = File(BackupStorage.stagingRoot(app), "export-${System.currentTimeMillis()}")
+      try {
+        stageDir.mkdirs()
+        val (ffiFormat, ffiDestination) = when (format) {
+          BackupFormatChoice.ARCHIVE ->
+            BundleFormat.ARCHIVE to File(stageDir, "durgo-backup.drg").absolutePath
+          BackupFormatChoice.FOLDER ->
+            BundleFormat.FOLDER to File(stageDir, "DurgoVault-folder").absolutePath
+          BackupFormatChoice.PARTS ->
+            BundleFormat.PARTS to File(stageDir, "DurgoVault-parts").absolutePath
+        }
+        val result = vault.exportBundle(
+          destinationPath = ffiDestination,
+          format = ffiFormat,
+          partSize = if (format == BackupFormatChoice.PARTS) partSizeBytes?.toULong() else null,
+          cancel = token,
+          progress = backupProgressListener(),
+        )
+        if (token.isCancelled()) throw BackupCancelled()
+
+        _backup.update { it.copy(headline = "Copying backup to the location you chose…", total = null) }
+        when (format) {
+          BackupFormatChoice.ARCHIVE -> BackupStorage.copyFileToDocument(
+            app, File(ffiDestination), destination,
+          )
+          BackupFormatChoice.FOLDER, BackupFormatChoice.PARTS ->
+            BackupStorage.copyDirToTree(app, File(ffiDestination), destination)
+        }
+        if (id == operationId) {
+          _backup.value = BackupUiState(
+            result = "Backup saved (${result.blobCount} blobs, ${formatBackupSize(result.blobBytes)}). " +
+              "Keep a copy outside this phone — for example on encrypted external storage or a computer.",
+          )
+        }
+      } catch (_: BackupCancelled) {
+        if (id == operationId) _backup.value = BackupUiState(error = "Backup cancelled.")
+      } catch (error: FfiException) {
+        if (id == operationId) {
+          _backup.value = BackupUiState(error = backupErrorMessage(error, "Couldn't create the backup."))
+        }
+      } catch (_: Throwable) {
+        if (id == operationId) _backup.value = BackupUiState(error = "Couldn't save the backup at the selected location.")
+      } finally {
+        BackupStorage.deleteQuietly(stageDir)
+        backupToken = null
+      }
+    }
+  }
+
+  fun quickVerify(source: BackupSource) {
+    if (_backup.value.busy) return
+    val token = CancelToken()
+    backupToken = token
+    _backup.value = BackupUiState(busy = true, busyKind = BackupBusyKind.QUICK_VERIFY, headline = "Checking structure…")
+    val app = getApplication<Application>()
+    scope.launch(Dispatchers.IO) {
+      var stageDir: File? = null
+      try {
+        val ffiSource = buildFfiSource(app, source, token) { dir -> stageDir = dir }
+        val result = verifyBundleQuick(ffiSource, token)
+        _backup.value = BackupUiState(
+          quickResult = "Quick check passed for ${result.kind}. ${result.label}",
+        )
+      } catch (error: FfiException) {
+        _backup.value = BackupUiState(error = backupErrorMessage(error, "Quick check failed; the backup may be damaged."))
+      } catch (_: Throwable) {
+        _backup.value = BackupUiState(error = "Couldn't read that backup.")
+      } finally {
+        BackupStorage.deleteQuietly(stageDir)
+        backupToken = null
+      }
+    }
+  }
+
+  fun fullVerify(source: BackupSource, credentialSecret: String, useRecovery: Boolean) {
+    if (_backup.value.busy) return
+    val token = CancelToken()
+    backupToken = token
+    _backup.value = BackupUiState(busy = true, busyKind = BackupBusyKind.FULL_VERIFY, headline = "Decrypting and authenticating…")
+    val app = getApplication<Application>()
+    scope.launch(Dispatchers.IO) {
+      var stageDir: File? = null
+      try {
+        val ffiSource = buildFfiSource(app, source, token) { dir -> stageDir = dir }
+        val credential = buildCredential(credentialSecret, useRecovery)
+        val result = verifyBundleFull(ffiSource, credential, token, backupProgressListener())
+        _backup.value = BackupUiState(
+          fullResult = "Verified: ${result.items} items, ${result.folders} folders, " +
+            "${result.blobs} blobs, generation ${result.generation}. " +
+            if (result.readOnly) "This backup is read-only on this app version." else "All checks passed.",
+        )
+      } catch (error: FfiException) {
+        _backup.value = BackupUiState(error = backupErrorMessage(error, "Full verification failed."))
+      } catch (_: Throwable) {
+        _backup.value = BackupUiState(error = "Couldn't verify that backup.")
+      } finally {
+        BackupStorage.deleteQuietly(stageDir)
+        backupToken = null
+      }
+    }
+  }
+
+  /** Restore from the welcome screen when no vault is open. */
+  fun restoreFresh(source: BackupSource, credentialSecret: String, useRecovery: Boolean) {
+    if (_backup.value.busy) return
+    _welcomeRestore.value = true
+    performRestore(source, credentialSecret, useRecovery, wipeExisting = false)
+  }
+
+  /** Restore from the Backup panel: wipes the current vault first. */
+  fun restoreWipeAndReplace(source: BackupSource, credentialSecret: String, useRecovery: Boolean) {
+    if (_backup.value.busy) return
+    // Release the open session/player without navigating away from the panel.
+    cancelInflight()
+    stopPlayer()
+    clearGallery()
+    lockActiveVault()
+    performRestore(source, credentialSecret, useRecovery, wipeExisting = true)
+  }
+
+  private fun performRestore(
+    source: BackupSource,
+    credentialSecret: String,
+    useRecovery: Boolean,
+    wipeExisting: Boolean,
+  ) {
+    val token = CancelToken()
+    backupToken = token
+    _backup.value = BackupUiState(busy = true, busyKind = BackupBusyKind.RESTORE, headline = "Restoring encrypted backup…")
+    val app = getApplication<Application>()
+    scope.launch(Dispatchers.IO) {
+      var stageDir: File? = null
+      try {
+        if (wipeExisting) {
+          vaultDir.deleteRecursively()
+          GalleryRecencyStore(app).clear()
+        } else if (vaultDir.exists()) {
+          throw IllegalStateException("a vault already exists")
+        }
+        val ffiSource = buildFfiSource(app, source, token) { dir -> stageDir = dir }
+        val credential = buildCredential(credentialSecret, useRecovery)
+        val result = importBundle(
+          destinationPath = vaultDir.absolutePath,
+          source = ffiSource,
+          credential = credential,
+          cancel = token,
+          progress = backupProgressListener(),
+        )
+        BackupStorage.deleteQuietly(stageDir)
+        stageDir = null
+        withContext(Dispatchers.Main.immediate) {
+          _backup.value = BackupUiState(
+            restoreSucceeded = true,
+            result = "Restored ${result.items} items, ${result.folders} folders and " +
+              "${result.blobs} blobs. Unlock with the backup's password or recovery words.",
+          )
+          _welcomeRestore.value = false
+          activeVault = null
+          _screen.value = AppScreen.Unlock(
+            info = "Backup restored. Unlock it with the backup's password.",
+          )
+        }
+      } catch (_: BackupCancelled) {
+        _backup.value = BackupUiState(error = "Restore cancelled. The previous vault was removed; restore again from your backup.")
+      } catch (error: FfiException) {
+        _backup.value = BackupUiState(error = backupErrorMessage(error, "Restore failed."))
+      } catch (_: Throwable) {
+        _backup.value = BackupUiState(error = "Restore failed. Check the backup file and its password.")
+      } finally {
+        BackupStorage.deleteQuietly(stageDir)
+        backupToken = null
+      }
+    }
+  }
+
+  private class BackupCancelled : Exception()
+
+  private fun buildCredential(secret: String, useRecovery: Boolean): VaultCredential =
+    if (useRecovery) {
+      VaultCredential.RecoveryKey(secret.trim().lowercase().toByteArray(Charsets.UTF_8))
+    } else {
+      VaultCredential.Passphrase(secret.toByteArray(Charsets.UTF_8))
+    }
+
+  private suspend fun buildFfiSource(
+    app: Application,
+    source: BackupSource,
+    token: CancelToken,
+    assignStage: (File?) -> Unit,
+  ): BundleSourceInput {
+    val stageDir = File(BackupStorage.stagingRoot(app), "source-${System.currentTimeMillis()}")
+    stageDir.mkdirs()
+    assignStage(stageDir)
+    return when (source) {
+      is BackupSource.Archive -> {
+        val file = BackupStorage.stageArchive(app, source.uri, stageDir)
+        BundleSourceInput.ArchivePath(file.absolutePath)
+      }
+      is BackupSource.FolderTree -> {
+        val folder = BackupStorage.stageFolderTree(app, source.treeUri, stageDir)
+        BundleSourceInput.Folder(folder.absolutePath)
+      }
+      is BackupSource.Parts -> {
+        // The FFI accepts explicitly selected part bytes; no sibling scan.
+        BundleSourceInput.SelectedParts(BackupStorage.readParts(app, source.uris))
+      }
+    }.also { if (token.isCancelled()) throw BackupCancelled() }
+  }
+
+  private fun formatBackupSize(bytes: ULong): String {
+    val value = bytes.toDouble()
+    return when {
+      bytes < 1024u -> "$bytes B"
+      value < 1024.0 * 1024.0 -> String.format(Locale.US, "%.1f KB", value / 1024.0)
+      value < 1024.0 * 1024.0 * 1024.0 -> String.format(Locale.US, "%.1f MB", value / (1024.0 * 1024.0))
+      else -> String.format(Locale.US, "%.2f GB", value / (1024.0 * 1024.0 * 1024.0))
+    }
+  }
+
+  private fun backupErrorMessage(error: FfiException, fallback: String): String = when (error) {
+    is FfiException.WrongCredentialOrDamagedHeader,
+    is FfiException.HeaderIntegrity,
+    is FfiException.MalformedBundle,
+    is FfiException.DamagedBundlePart,
+    is FfiException.InvalidPartSelection,
+    -> "The backup is incomplete, damaged, or the password/recovery words are wrong."
+    is FfiException.Cancelled -> "The operation was cancelled."
+    else -> readableError(error.message, fallback)
   }
 
   override fun onCleared() {

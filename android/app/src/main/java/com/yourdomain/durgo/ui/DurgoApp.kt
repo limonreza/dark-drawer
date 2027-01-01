@@ -105,6 +105,7 @@ import uniffi.vault_ffi.ScrubStatus
 @Composable
 fun DurgoApp(viewModel: DurgoViewModel) {
   val screen by viewModel.screen.collectAsStateWithLifecycle()
+  val welcomeRestore by viewModel.welcomeRestore.collectAsStateWithLifecycle()
   Surface(color = Ink) {
     Box(
       modifier = Modifier
@@ -120,6 +121,9 @@ fun DurgoApp(viewModel: DurgoViewModel) {
         is AppScreen.Unlock -> UnlockScreen(current, viewModel)
         is AppScreen.Recover -> RecoverScreen(current, viewModel)
         is AppScreen.Unlocked -> UnlockedScreen(current, viewModel)
+      }
+      if (welcomeRestore) {
+        WelcomeRestoreScreen(viewModel = viewModel, onClose = viewModel::hideWelcomeRestore)
       }
     }
   }
@@ -161,7 +165,7 @@ private fun BrandMark() {
 }
 
 @Composable
-private fun NoteCard(text: String, warning: Boolean = false, modifier: Modifier = Modifier) {
+internal fun NoteCard(text: String, warning: Boolean = false, modifier: Modifier = Modifier) {
   Surface(
     modifier = modifier.fillMaxWidth(),
     shape = RoundedCornerShape(18.dp),
@@ -350,6 +354,13 @@ private fun CreateVaultScreen(state: AppScreen.Create, viewModel: DurgoViewModel
         Text("Unlock existing vault", color = Sage)
       }
     }
+    Spacer(Modifier.height(8.dp))
+    TextButton(
+      onClick = viewModel::showWelcomeRestore,
+      modifier = Modifier.testTag("create_restore_backup"),
+    ) {
+      Text("Restore from backup", color = MistMuted)
+    }
     Spacer(Modifier.height(24.dp))
   }
 }
@@ -517,6 +528,10 @@ private fun UnlockScreen(state: AppScreen.Unlock, viewModel: DurgoViewModel) {
     NoteCard(
       text = "The vault locks automatically when you leave the app. Your password is never stored or sent anywhere.",
     )
+    if (state.info != null) {
+      Spacer(Modifier.height(12.dp))
+      NoteCard(text = state.info)
+    }
     Spacer(Modifier.height(20.dp))
     PasswordField(
       value = state.password,
@@ -566,6 +581,12 @@ private fun UnlockScreen(state: AppScreen.Unlock, viewModel: DurgoViewModel) {
         modifier = Modifier.testTag("unlock_forgot"),
       ) {
         Text("Forgot password?", color = Sage)
+      }
+      TextButton(
+        onClick = viewModel::showWelcomeRestore,
+        modifier = Modifier.testTag("unlock_restore_backup"),
+      ) {
+        Text("Restore from backup", color = MistMuted)
       }
     }
     Spacer(Modifier.height(24.dp))
@@ -711,7 +732,7 @@ private fun UnlockedScreen(state: AppScreen.Unlocked, viewModel: DurgoViewModel)
   when {
     playerState !is PlayerState.Idle -> PlayerScreen(playerState, viewModel)
     viewer != null -> ViewerScreen(viewer, gallery.deleting, viewModel)
-    panel == AppPanel.BACKUP -> BackupPanelScreen(viewModel)
+    panel == AppPanel.BACKUP -> BackupPanelScreen(viewModel, onClose = viewModel::closePanel)
     panel == AppPanel.SECURITY -> SecurityPanelScreen(viewModel)
     else -> GalleryScreen(
       state = state,
@@ -739,16 +760,6 @@ private fun UnlockedScreen(state: AppScreen.Unlocked, viewModel: DurgoViewModel)
   if (deleteCandidate != null) {
     DeleteDialog(deleteCandidate, gallery.deleting, viewModel)
   }
-}
-
-@Composable
-private fun BackupPanelScreen(viewModel: DurgoViewModel) {
-  // Replaced by the full export/verify/restore screen in the backup step.
-  PlaceholderPanel(
-    title = "Backup & restore",
-    body = "Export an encrypted backup (folder, single file or split parts), verify it, or restore on this device. This screen is being added next.",
-    onBack = viewModel::closePanel,
-  )
 }
 
 @Composable
