@@ -36,6 +36,11 @@ import uniffi.vault_ffi.Vault
 import uniffi.vault_ffi.createVault
 import uniffi.vault_ffi.unlockWithPassphrase
 import uniffi.vault_ffi.unlockWithRecoveryKey
+import androidx.media3.common.Player
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Timeline
+import androidx.media3.common.MediaItem
+import androidx.media3.exoplayer.ExoPlayer
 
 sealed interface AppScreen {
   data class Create(
@@ -79,8 +84,16 @@ data class GalleryItem(
   val size: ULong,
   val chunkSize: ULong,
   val hasThumbnail: Boolean,
+  val durationMs: Long,
   val thumbnail: ImageBitmap?,
 )
+
+sealed interface PlayerState {
+  object Idle : PlayerState
+  data class Playing(val item: GalleryItem) : PlayerState
+  data class Paused(val item: GalleryItem) : PlayerState
+  data class Error(val message: String) : PlayerState
+}
 
 data class ConsentPrompt(
   val fileName: String,
@@ -150,6 +163,13 @@ class DurgoViewModel(application: Application) : AndroidViewModel(application) {
   private var activeToken: CancelToken? = null
   private var activeVault: Vault? = null
 
+  @Volatile
+  private var _player: ExoPlayer? = null
+  val player: ExoPlayer?
+    get() = _player
+  private val _playerState = MutableStateFlow<PlayerState>(PlayerState.Idle)
+  val playerState: StateFlow<PlayerState> = _playerState.asStateFlow()
+
   init {
     cleanStaleImportFiles(application)
   }
@@ -166,6 +186,7 @@ class DurgoViewModel(application: Application) : AndroidViewModel(application) {
   }
 
   private fun lockActiveVault() {
+    stopPlayer()
     activeVault?.let { vault ->
       try {
         vault.lock()
@@ -639,6 +660,7 @@ class DurgoViewModel(application: Application) : AndroidViewModel(application) {
           size = info.size,
           chunkSize = info.chunkSize,
           hasThumbnail = info.hasThumbnail,
+          durationMs = info.durationMs?.toLong() ?: 0L,
           thumbnail = thumbnail,
         )
       }
@@ -1040,9 +1062,124 @@ class DurgoViewModel(application: Application) : AndroidViewModel(application) {
     }
   }
 
+  // ── Player ─────────────────────────────────────────────────────────
+
+  fun openPlayer(item: GalleryItem) {
+    val vault = activeVault ?: return
+    val id = operationId
+    closePlayer()
+    startPlayback(item, vault, id, preferSoftwareDecoder = false, softwareRetryUsed = false)
+  }
+
+  /**
+   * Builds and starts one ExoPlayer over the encrypted range [VaultDataSource].
+   * The first attempt prefers hardware decoders; if the renderer reports a
+   * decoder error (the API 37 emulator's goldfish H264 codec is one example),
+   * the listener releases this player and retries exactly once with software
+   * decoders. A second failure is surfaced to the UI.
+   */
+  private fun startPlayback(
+    item: GalleryItem,
+    vault: Vault,
+    id: Long,
+    preferSoftwareDecoder: Boolean,
+    softwareRetryUsed: Boolean,
+  ) {
+    // ExoPlayer must be created and accessed on the main thread.
+    scope.launch(Dispatchers.Main.immediate) {
+      if (id != operationId || activeVault !== vault) return@launch
+      try {
+        val dataSourceFactory = VaultDataSourceFactory(
+          vault = vault,
+          fileId = hexToBytes(item.id),
+          size = item.size.toLong(),
+        )
+        val mediaSourceFactory =
+          androidx.media3.exoplayer.source.DefaultMediaSourceFactory(dataSourceFactory)
+        val renderersFactory =
+          androidx.media3.exoplayer.DefaultRenderersFactory(getApplication())
+            .setEnableDecoderFallback(true)
+        if (preferSoftwareDecoder) {
+          renderersFactory.setMediaCodecSelector(
+            androidx.media3.exoplayer.mediacodec.MediaCodecSelector.PREFER_SOFTWARE,
+          )
+        }
+        val exoPlayer = ExoPlayer.Builder(getApplication(), renderersFactory)
+          .setMediaSourceFactory(mediaSourceFactory)
+          .build()
+        exoPlayer.setMediaItem(MediaItem.fromUri("durgo-vault://item/${item.id}"))
+        exoPlayer.addListener(object : Player.Listener {
+          override fun onIsPlayingChanged(isPlaying: Boolean) {
+            if (id != operationId || activeVault !== vault) return
+            _playerState.value =
+              if (isPlaying) PlayerState.Playing(item) else PlayerState.Paused(item)
+          }
+
+          override fun onPlayerError(error: PlaybackException) {
+            if (id != operationId || activeVault !== vault) return
+            if (!softwareRetryUsed) {
+              // Release the broken hardware-decoder player and retry once with
+              // software codecs; do not flash the error screen.
+              val broken = _player
+              if (broken === exoPlayer) _player = null
+              try {
+                broken?.release()
+              } catch (_: Throwable) {
+                // Release best-effort.
+              }
+              startPlayback(
+                item,
+                vault,
+                id,
+                preferSoftwareDecoder = true,
+                softwareRetryUsed = true,
+              )
+            } else {
+              _playerState.value = PlayerState.Error(
+                message = "Couldn't play this file. It may be damaged or in an unsupported format.",
+              )
+            }
+          }
+        })
+        exoPlayer.prepare()
+        exoPlayer.playWhenReady = true
+        _player = exoPlayer
+        _playerState.value = PlayerState.Playing(item)
+      } catch (_: Throwable) {
+        if (id == operationId) {
+          _playerState.value = PlayerState.Error(message = "Could not start playback.")
+        }
+      }
+    }
+  }
+
+  fun closePlayer() {
+    _player?.let { exoPlayer ->
+      exoPlayer.playWhenReady = false
+      exoPlayer.release()
+      _player = null
+    }
+    _playerState.value = PlayerState.Idle
+  }
+
+  fun playPause() {
+    val exoPlayer = _player ?: return
+    exoPlayer.playWhenReady = !exoPlayer.playWhenReady
+  }
+
+  fun seekTo(positionMs: Long) {
+    _player?.seekTo(positionMs.coerceAtLeast(0L))
+  }
+
+  /** Release the player and reset state when locking the vault. */
+  private fun stopPlayer() {
+    closePlayer()
+  }
+
   override fun onCleared() {
     cancelInflight()
     clearGallery()
+    stopPlayer()
     lockActiveVault()
     scope.cancel()
     super.onCleared()

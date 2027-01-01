@@ -11,6 +11,9 @@ import android.os.ParcelFileDescriptor
 import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
+import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.TransferListener
 import java.io.ByteArrayOutputStream
 import java.io.Closeable
 import java.io.File
@@ -381,5 +384,93 @@ fun createVideoThumbnail(
       // Ignore cleanup failures.
     }
     source.close()
+  }
+}
+
+/**
+ * Media3 [`DataSource`] backed by authenticated FFI [`Vault.readRange`] calls.
+ * Decrypted media stays in memory; nothing is written to disk.
+ */
+class VaultDataSource(
+  private val vault: Vault,
+  private val fileId: ByteArray,
+  private val size: Long,
+  private val chunkBytes: Long = DEFAULT_CHUNK_BYTES,
+  private val cancel: CancelToken?,
+) : DataSource {
+  private var position = 0L
+  private var opened = false
+  private var cacheStart = 0L
+  private var cache: ByteArray = ByteArray(0)
+
+  override fun addTransferListener(transferListener: TransferListener) {
+    // No transfer listeners needed; playback state is observed by the UI.
+  }
+
+  override fun getUri(): Uri {
+    return Uri.EMPTY
+  }
+
+  override fun open(dataSpec: DataSpec): Long {
+    position = dataSpec.position.coerceAtLeast(0)
+    cacheStart = position
+    cache = ByteArray(0)
+    opened = true
+    val remaining = size - position
+    return if (remaining > 0) remaining else -1L
+  }
+
+  override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+    if (!opened) throw IllegalStateException("Call open() before read()")
+    if (cancel?.isCancelled() == true) throw IOException("operation cancelled")
+    if (position >= size || length == 0) return -1
+
+    var copied = 0
+    while (copied < length) {
+      if (position >= size) break
+      if (position < cacheStart || position >= cacheStart + cache.size) {
+        // Load a new cache window at an aligned chunk boundary.
+        val aligned = (position / chunkBytes) * chunkBytes
+        val want = minOf(chunkBytes, size - aligned)
+        if (want <= 0) break
+        val loaded = vault.readRange(fileId, aligned.toULong(), want.toULong(), cancel)
+        cache.fill(0)
+        cache = loaded
+        cacheStart = aligned
+        if (cache.isEmpty()) break
+      }
+      val inCache = (position - cacheStart).toInt()
+      val available = cache.size - inCache
+      if (available <= 0) break
+      val take = minOf(available, length - copied)
+      System.arraycopy(cache, inCache, buffer, offset + copied, take)
+      position += take
+      copied += take
+    }
+    return if (copied == 0) -1 else copied
+  }
+
+  override fun close() {
+    opened = false
+    cache.fill(0)
+    cache = ByteArray(0)
+    position = 0
+  }
+}
+
+/**
+ * [`DataSource.Factory`] that creates [`VaultDataSource`] instances backed by
+ * [`Vault.readRange`]. One factory per media item; the file ID and size are
+ * fixed at factory creation time so the `DataSource` never needs to parse a
+ * URI to locate the vault item.
+ */
+class VaultDataSourceFactory(
+  private val vault: Vault,
+  private val fileId: ByteArray,
+  private val size: Long,
+  private val chunkBytes: Long = DEFAULT_CHUNK_BYTES,
+) : DataSource.Factory {
+  override fun createDataSource(): DataSource {
+    return VaultDataSource(vault, fileId, size, chunkBytes, null)
   }
 }
