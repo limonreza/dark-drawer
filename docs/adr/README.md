@@ -35,6 +35,7 @@ This directory records decisions that affect the format, security properties, pu
 | D27 | Phase 4 uses `uniffi =0.33.0` (MPL-2.0) for a thin, panic-contained, redacted `vault-ffi` boundary; `import_file` delegates Mode A/B preparation to `vault-media::prepare`; `vault-core` adds `set_thumbnail` and an optional KDF memory budget without wire-format changes. | Accepted; [0027](0027-phase-4-uniffi-ffi-boundary.md) |
 | D28 | Phase 5 Android first screen group adds the Compose shell, offline/backup/release-hardening rules and recovery confirmation; see ADR 0028. | Accepted; [0028](0028-phase-5-android-shell-first-screen-group.md) |
 | D29 | Optional Android fingerprint/face unlock is proposed as an opt-in local convenience using strong-biometry Android Keystore wrapping of the password, with no wire-format or FFI change and password/recovery fallback. | Proposed; [0029](0029-optional-biometric-unlock-proposal.md) |
+| D30 | Phase 5 Android gallery/import uses system pickers, default Mode A scrubbing with explicit Mode B consent, unlinked app-private staging only for non-reopenable provider descriptors, in-memory encrypted thumbnails, confirmed vault-only deletion and no FFI/format change. | Accepted; [0030](0030-phase-5-android-gallery-and-import.md) |
 
 ## Pending, conditions and remaining inputs
 

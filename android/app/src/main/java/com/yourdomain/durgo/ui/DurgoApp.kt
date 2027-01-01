@@ -1,7 +1,11 @@
 package com.yourdomain.durgo.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -9,20 +13,24 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -35,6 +43,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -53,6 +62,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -66,11 +76,18 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.yourdomain.durgo.AppScreen
+import com.yourdomain.durgo.ConsentPrompt
 import com.yourdomain.durgo.DurgoViewModel
+import com.yourdomain.durgo.GalleryItem
+import com.yourdomain.durgo.GalleryUiState
+import com.yourdomain.durgo.ViewerState
+import uniffi.vault_ffi.MediaKind
+import uniffi.vault_ffi.ScrubStatus
 
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
@@ -223,7 +240,7 @@ private fun PrimaryButton(
       )
       Spacer(Modifier.width(10.dp))
     }
-    Text(text, style = MaterialTheme.typography.labelLarge)
+    Text(text, style = MaterialTheme.typography.labelLarge, textAlign = TextAlign.Center)
   }
 }
 
@@ -655,68 +672,482 @@ private fun RecoverScreen(state: AppScreen.Recover, viewModel: DurgoViewModel) {
 
 @Composable
 private fun UnlockedScreen(state: AppScreen.Unlocked, viewModel: DurgoViewModel) {
+  val gallery by viewModel.gallery.collectAsStateWithLifecycle()
+  val photoPicker = rememberLauncherForActivityResult(
+    ActivityResultContracts.PickMultipleVisualMedia(20),
+  ) { uris ->
+    viewModel.onPickerResult()
+    if (uris.isNotEmpty()) viewModel.importUris(uris)
+  }
+  val filePicker = rememberLauncherForActivityResult(
+    ActivityResultContracts.OpenMultipleDocuments(),
+  ) { uris ->
+    viewModel.onPickerResult()
+    if (uris.isNotEmpty()) viewModel.importUris(uris)
+  }
+
+  val viewer = gallery.viewer
+  if (viewer != null) {
+    ViewerScreen(viewer, gallery.deleting, viewModel)
+  } else {
+    GalleryScreen(
+      state = state,
+      gallery = gallery,
+      viewModel = viewModel,
+      onPickPhotos = {
+        viewModel.onPickerLaunched()
+        photoPicker.launch(
+          PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo),
+        )
+      },
+      onPickFiles = {
+        viewModel.onPickerLaunched()
+        filePicker.launch(arrayOf("*/*"))
+      },
+    )
+  }
+
+  val consent = gallery.pendingConsent
+  if (consent != null) {
+    ConsentDialog(consent, viewModel)
+  }
+  val deleteCandidate = gallery.deleteCandidate
+  if (deleteCandidate != null) {
+    DeleteDialog(deleteCandidate, gallery.deleting, viewModel)
+  }
+}
+
+@Composable
+private fun GalleryScreen(
+  state: AppScreen.Unlocked,
+  gallery: GalleryUiState,
+  viewModel: DurgoViewModel,
+  onPickPhotos: () -> Unit,
+  onPickFiles: () -> Unit,
+) {
   Column(
     modifier = Modifier
       .fillMaxSize()
       .navigationBarsPadding()
       .statusBarsPadding()
-      .padding(horizontal = 24.dp, vertical = 20.dp),
-    horizontalAlignment = Alignment.CenterHorizontally,
+      .padding(horizontal = 20.dp, vertical = 14.dp),
   ) {
-    Column(modifier = Modifier.widthIn(max = 520.dp).fillMaxWidth()) {
-      Spacer(Modifier.height(12.dp))
-      BrandMark()
-    }
-    Spacer(Modifier.weight(1f))
-    Box(
-      modifier = Modifier
-        .size(78.dp)
-        .clip(CircleShape)
-        .background(Sage.copy(alpha = 0.12f))
-        .border(1.dp, Sage.copy(alpha = 0.35f), CircleShape),
-      contentAlignment = Alignment.Center,
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      verticalAlignment = Alignment.CenterVertically,
     ) {
-      Text(
-        text = "✓",
-        color = Sage,
-        fontSize = 34.sp,
-        fontWeight = FontWeight.Medium,
+      BrandMark()
+      Spacer(Modifier.weight(1f))
+      TextButton(
+        onClick = viewModel::lockVault,
+        modifier = Modifier.testTag("lock_vault"),
+      ) {
+        Text("Lock", color = Sage, style = MaterialTheme.typography.labelLarge)
+      }
+    }
+    Spacer(Modifier.height(8.dp))
+    Text("Your vault", style = MaterialTheme.typography.headlineMedium, color = Mist)
+    Spacer(Modifier.height(4.dp))
+    Text(state.message, style = MaterialTheme.typography.bodyMedium, color = MistMuted)
+    Spacer(Modifier.height(14.dp))
+    if (gallery.importing) {
+      ImportProgressCard(gallery, viewModel::cancelImport)
+      Spacer(Modifier.height(12.dp))
+    }
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+      OutlinedButton(
+        onClick = onPickPhotos,
+        enabled = !gallery.importing,
+        modifier = Modifier.weight(1f).heightIn(min = 50.dp).testTag("pick_photos"),
+        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 12.dp),
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(1.dp, OutlineSoft),
+        colors = ButtonDefaults.outlinedButtonColors(contentColor = Sage),
+      ) {
+        Text("Add photos", style = MaterialTheme.typography.labelLarge, textAlign = TextAlign.Center)
+      }
+      OutlinedButton(
+        onClick = onPickFiles,
+        enabled = !gallery.importing,
+        modifier = Modifier.weight(1f).heightIn(min = 50.dp).testTag("pick_files"),
+        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 12.dp),
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(1.dp, OutlineSoft),
+        colors = ButtonDefaults.outlinedButtonColors(contentColor = Sage),
+      ) {
+        Text("Add files", style = MaterialTheme.typography.labelLarge, textAlign = TextAlign.Center)
+      }
+    }
+    if (gallery.notice != null) {
+      Spacer(Modifier.height(12.dp))
+      NoteCard(
+        text = gallery.notice,
+        modifier = Modifier.testTag("gallery_notice"),
       )
     }
-    Spacer(Modifier.height(22.dp))
+    Spacer(Modifier.height(12.dp))
+    if (gallery.items.isEmpty()) {
+      Box(
+        modifier = Modifier.weight(1f).fillMaxWidth(),
+        contentAlignment = Alignment.Center,
+      ) {
+        if (gallery.loading) {
+          CircularProgressIndicator(color = Sage)
+        } else {
+          EmptyGallery()
+        }
+      }
+    } else {
+      LazyVerticalGrid(
+        columns = GridCells.Adaptive(minSize = 140.dp),
+        modifier = Modifier.weight(1f).fillMaxWidth().testTag("gallery_grid"),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+      ) {
+        items(gallery.items, key = { it.id }) { item ->
+          GalleryCard(item = item, onClick = { viewModel.openViewer(item) })
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun EmptyGallery() {
+  Column(
+    modifier = Modifier.padding(24.dp),
+    horizontalAlignment = Alignment.CenterHorizontally,
+  ) {
+    Text("No items yet", style = MaterialTheme.typography.titleLarge, color = Mist)
+    Spacer(Modifier.height(8.dp))
     Text(
-      text = "Vault unlocked",
-      style = MaterialTheme.typography.headlineMedium,
-      color = Mist,
-      textAlign = TextAlign.Center,
-    )
-    Spacer(Modifier.height(10.dp))
-    Text(
-      text = state.message,
-      style = MaterialTheme.typography.bodyLarge,
+      text = "Add photos, videos or files from your device. Metadata is removed by default, and original files are never changed.",
+      style = MaterialTheme.typography.bodyMedium,
       color = MistMuted,
       textAlign = TextAlign.Center,
     )
-    Spacer(Modifier.height(18.dp))
-    NoteCard(
-      text = "For now, lock the vault and try unlocking it with your password.",
-      modifier = Modifier.widthIn(max = 440.dp),
-    )
-    Spacer(Modifier.weight(1f))
-    OutlinedButton(
-      onClick = viewModel::lockVault,
-      modifier = Modifier
-        .widthIn(max = 520.dp)
-        .fillMaxWidth()
-        .heightIn(min = 52.dp)
-        .testTag("lock_vault"),
-      contentPadding = PaddingValues(horizontal = 20.dp, vertical = 14.dp),
-      shape = RoundedCornerShape(16.dp),
-      border = BorderStroke(1.dp, OutlineSoft),
-      colors = ButtonDefaults.outlinedButtonColors(contentColor = Sage),
-    ) {
-      Text("Lock vault", style = MaterialTheme.typography.labelLarge)
+  }
+}
+
+@Composable
+private fun ImportProgressCard(gallery: GalleryUiState, onCancel: () -> Unit) {
+  Surface(
+    modifier = Modifier.fillMaxWidth().testTag("import_progress"),
+    shape = RoundedCornerShape(18.dp),
+    color = SurfaceRaised,
+    border = BorderStroke(1.dp, OutlineSoft.copy(alpha = 0.6f)),
+  ) {
+    Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Text(
+          text = "Importing ${gallery.importIndex} of ${gallery.importTotal}",
+          style = MaterialTheme.typography.titleMedium,
+          color = Mist,
+          modifier = Modifier.weight(1f),
+        )
+        TextButton(
+          onClick = onCancel,
+          modifier = Modifier.testTag("import_cancel"),
+        ) {
+          Text("Cancel", color = MistMuted)
+        }
+      }
+      val total = gallery.importTotalBytes
+      if (total != null && total > 0u) {
+        val fraction = (gallery.importCompleted.toDouble() / total.toDouble()).toFloat().coerceIn(0f, 1f)
+        LinearProgressIndicator(
+          progress = { fraction },
+          modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),
+          color = Sage,
+          trackColor = SurfaceSoft,
+        )
+        Spacer(Modifier.height(6.dp))
+        Text(
+          text = "${formatBytes(gallery.importCompleted)} of ${formatBytes(total)}",
+          style = MaterialTheme.typography.labelMedium,
+          color = MistMuted,
+        )
+      } else {
+        LinearProgressIndicator(
+          modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),
+          color = Sage,
+          trackColor = SurfaceSoft,
+        )
+      }
     }
-    Spacer(Modifier.height(16.dp))
+  }
+}
+
+@Composable
+private fun GalleryCard(item: GalleryItem, onClick: () -> Unit) {
+  val shape = RoundedCornerShape(16.dp)
+  Surface(
+    modifier = Modifier
+      .fillMaxWidth()
+      .clip(shape)
+      .clickable(onClick = onClick)
+      .testTag("gallery_item_${item.id}"),
+    shape = shape,
+    color = SurfaceRaised,
+    border = BorderStroke(1.dp, OutlineSoft.copy(alpha = 0.55f)),
+  ) {
+    Column {
+      Box(
+        modifier = Modifier
+          .fillMaxWidth()
+          .aspectRatio(1f)
+          .background(SurfaceSoft),
+      ) {
+        val thumbnail = item.thumbnail
+        if (thumbnail != null) {
+          Image(
+            bitmap = thumbnail,
+            contentDescription = item.name,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize(),
+          )
+        } else {
+          Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Text(
+              text = kindLabel(item.kind),
+              style = MaterialTheme.typography.labelMedium.copy(letterSpacing = 2.sp),
+              color = Sage.copy(alpha = 0.8f),
+            )
+          }
+        }
+        if (item.scrub == ScrubStatus.MODE_B) {
+          Surface(
+            modifier = Modifier.align(Alignment.TopStart).padding(8.dp),
+            shape = RoundedCornerShape(8.dp),
+            color = AmberSurface.copy(alpha = 0.92f),
+          ) {
+            Text(
+              text = "Original kept",
+              style = MaterialTheme.typography.labelMedium,
+              color = AmberSoft,
+              modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
+            )
+          }
+        }
+      }
+      Column(modifier = Modifier.padding(10.dp)) {
+        Text(
+          text = item.name,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+          style = MaterialTheme.typography.bodyMedium,
+          color = Mist,
+        )
+        Spacer(Modifier.height(2.dp))
+        Text(
+          text = "${formatBytes(item.size)} · ${if (item.scrub == ScrubStatus.MODE_A) "Metadata removed" else "Original kept"}",
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+          style = MaterialTheme.typography.labelMedium,
+          color = MistMuted,
+        )
+      }
+    }
+  }
+}
+
+@Composable
+private fun ViewerScreen(viewer: ViewerState, deleting: Boolean, viewModel: DurgoViewModel) {
+  BackHandler { viewModel.closeViewer() }
+  Column(
+    modifier = Modifier
+      .fillMaxSize()
+      .background(InkDeep)
+      .navigationBarsPadding()
+      .statusBarsPadding(),
+  ) {
+    Row(
+      modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
+      TextButton(
+        onClick = viewModel::closeViewer,
+        modifier = Modifier.testTag("viewer_back"),
+      ) {
+        Text("Back", color = Sage)
+      }
+      Spacer(Modifier.weight(1f))
+      TextButton(
+        onClick = { viewModel.requestDelete(viewer.item) },
+        enabled = !deleting,
+        modifier = Modifier.testTag("viewer_delete"),
+      ) {
+        Text("Delete", color = ErrorSoft)
+      }
+    }
+    Text(
+      text = viewer.item.name,
+      style = MaterialTheme.typography.titleMedium,
+      color = Mist,
+      maxLines = 2,
+      overflow = TextOverflow.Ellipsis,
+      modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
+    )
+    Spacer(Modifier.height(8.dp))
+    Box(
+      modifier = Modifier.weight(1f).fillMaxWidth().padding(12.dp),
+      contentAlignment = Alignment.Center,
+    ) {
+      when {
+        viewer.loading -> CircularProgressIndicator(color = Sage)
+        viewer.image != null -> Image(
+          bitmap = viewer.image,
+          contentDescription = viewer.item.name,
+          contentScale = ContentScale.Fit,
+          modifier = Modifier.fillMaxSize().testTag("viewer_image"),
+        )
+        viewer.error != null -> Text(
+          text = viewer.error,
+          style = MaterialTheme.typography.bodyLarge,
+          color = ErrorSoft,
+          textAlign = TextAlign.Center,
+        )
+        else -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
+          Text(
+            text = kindLabel(viewer.item.kind),
+            style = MaterialTheme.typography.headlineMedium,
+            color = Sage,
+          )
+          Spacer(Modifier.height(8.dp))
+          Text(
+            text = "Playback for video and audio arrives in a later screen group.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MistMuted,
+            textAlign = TextAlign.Center,
+          )
+        }
+      }
+    }
+    Row(
+      modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
+      horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+      Text(
+        text = formatBytes(viewer.item.size),
+        style = MaterialTheme.typography.labelMedium,
+        color = MistMuted,
+      )
+      Text(
+        text = if (viewer.item.scrub == ScrubStatus.MODE_A) "Metadata removed" else "Original kept",
+        style = MaterialTheme.typography.labelMedium,
+        color = if (viewer.item.scrub == ScrubStatus.MODE_B) AmberSoft else MistMuted,
+      )
+    }
+  }
+}
+
+@Composable
+private fun ConsentDialog(prompt: ConsentPrompt, viewModel: DurgoViewModel) {
+  AlertDialog(
+    onDismissRequest = { viewModel.respondConsent(false) },
+    containerColor = SurfaceRaised,
+    titleContentColor = Mist,
+    textContentColor = MistMuted,
+    shape = RoundedCornerShape(20.dp),
+    title = { Text("Store original without scrubbing?") },
+    text = {
+      Column {
+        if (prompt.fileName.isNotBlank()) {
+          Text(
+            text = prompt.fileName,
+            style = MaterialTheme.typography.labelMedium,
+            color = MistMuted,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+          )
+          Spacer(Modifier.height(10.dp))
+        }
+        Text(prompt.body, style = MaterialTheme.typography.bodyMedium)
+      }
+    },
+    confirmButton = {
+      TextButton(
+        onClick = { viewModel.respondConsent(true) },
+        modifier = Modifier.testTag("consent_store"),
+      ) {
+        Text("Store original", color = Sage)
+      }
+    },
+    dismissButton = {
+      TextButton(
+        onClick = { viewModel.respondConsent(false) },
+        modifier = Modifier.testTag("consent_cancel"),
+      ) {
+        Text("Cancel", color = MistMuted)
+      }
+    },
+  )
+}
+
+@Composable
+private fun DeleteDialog(item: GalleryItem, deleting: Boolean, viewModel: DurgoViewModel) {
+  AlertDialog(
+    onDismissRequest = viewModel::cancelDelete,
+    containerColor = SurfaceRaised,
+    titleContentColor = Mist,
+    textContentColor = MistMuted,
+    shape = RoundedCornerShape(20.dp),
+    title = { Text("Delete from vault?") },
+    text = {
+      Column {
+        Text(
+          text = item.name,
+          style = MaterialTheme.typography.labelMedium,
+          color = MistMuted,
+          maxLines = 2,
+          overflow = TextOverflow.Ellipsis,
+        )
+        Spacer(Modifier.height(10.dp))
+        Text(
+          text = "This removes the encrypted copy from Durgo. The original file on your device is not changed.",
+          style = MaterialTheme.typography.bodyMedium,
+        )
+      }
+    },
+    confirmButton = {
+      TextButton(
+        onClick = viewModel::confirmDelete,
+        enabled = !deleting,
+        modifier = Modifier.testTag("delete_confirm"),
+      ) {
+        Text(if (deleting) "Deleting…" else "Delete", color = ErrorSoft)
+      }
+    },
+    dismissButton = {
+      TextButton(
+        onClick = viewModel::cancelDelete,
+        enabled = !deleting,
+        modifier = Modifier.testTag("delete_cancel"),
+      ) {
+        Text("Cancel", color = MistMuted)
+      }
+    },
+  )
+}
+
+private fun kindLabel(kind: MediaKind): String = when (kind) {
+  MediaKind.IMAGE -> "PHOTO"
+  MediaKind.VIDEO -> "VIDEO"
+  MediaKind.AUDIO -> "AUDIO"
+  MediaKind.OTHER -> "FILE"
+}
+
+private fun formatBytes(bytes: ULong): String {
+  val value = bytes.toDouble()
+  return when {
+    bytes < 1024u -> "$bytes B"
+    value < 1024.0 * 1024.0 -> String.format(java.util.Locale.US, "%.1f KB", value / 1024.0)
+    value < 1024.0 * 1024.0 * 1024.0 -> String.format(java.util.Locale.US, "%.1f MB", value / (1024.0 * 1024.0))
+    else -> String.format(java.util.Locale.US, "%.1f GB", value / (1024.0 * 1024.0 * 1024.0))
   }
 }

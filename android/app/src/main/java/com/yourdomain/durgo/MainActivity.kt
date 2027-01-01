@@ -35,8 +35,13 @@ class MainActivity : ComponentActivity() {
 
   override fun onStop() {
     super.onStop()
-    if (!isChangingConfigurations) {
+    if (!isChangingConfigurations && !viewModel.isPickerPending()) {
       viewModel.onBackground()
     }
+  }
+
+  override fun onResume() {
+    super.onResume()
+    viewModel.onForeground()
   }
 }

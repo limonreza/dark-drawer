@@ -1,8 +1,9 @@
 # Durgo Android app
 
-Phase 5 Android shell, first screen group: create a vault, show and confirm the
-24 recovery words, lock, and unlock with the password. Gallery, import,
-playback and backup screens are not part of this group yet.
+Phase 5 Android shell: create/recover/unlock a vault, import photos and files
+through the system pickers, browse an encrypted gallery with thumbnails, view
+photos, and delete vault copies. Video/audio playback and backup/export screens
+are not part of this group yet.
 
 The app is Kotlin + Jetpack Compose (Media3 is wired in for later local-only
 playback). App ID and display name come from [`../branding.toml`](../branding.toml).
@@ -62,6 +63,41 @@ Install on a running emulator/device:
    password. Switching apps or sending the app to the background locks it.
 4. On the unlock screen, **Forgot password?** opens the recovery flow: enter
    the 24 recovery words and choose a new password.
+
+## Import, gallery and viewing
+
+- **Add photos** opens the Android Photo Picker for images and videos.
+  **Add files** opens the system document picker. Durgo declares no storage,
+  media or network permission and does not request broad file access.
+  The Photo Picker may return provider-synthetic names (for example `21.jpg`)
+  because it does not expose original filenames without broad media access;
+  document-picker imports keep their real filenames.
+- Imports use Mode A metadata scrubbing by default. If a file cannot be
+  scrubbed safely (for example HEIC/HEIF/AVIF, FLAC or another unsupported
+  format), Durgo explains what will remain and asks before storing the
+  original. Declining skips that file. Mode B items are marked **Original
+  kept**.
+- Import progress shows the current file and transferred bytes, with a
+  **Cancel** button. Cancelling stops at a file boundary or during the current
+  file; files already committed remain in the vault.
+- Thumbnails are created in memory from the stored encrypted item through
+  authenticated FFI range reads, compressed to JPEG and stored encrypted in
+  the vault. Decrypted media and thumbnails are never written to disk.
+- Tapping a gallery item opens the viewer. Photos are decrypted in memory at a
+  reduced size; video/audio show a placeholder until playback is implemented.
+  **Delete** asks for confirmation and removes only the encrypted vault copy;
+  the original file on the device is never deleted or modified.
+- Opening a picker keeps the vault unlocked while the system picker is in
+  front. Going to the background during an import or from the gallery locks
+  the vault and cancels work. Returning with the picker abandoned (for example
+  pressing Home from the picker) locks the vault.
+- For provider descriptors that cannot be reopened directly (such as
+  scoped-storage document providers) or non-seekable provider pipes, the
+  original picked bytes are copied to an app-private cache file that is
+  unlinked immediately after opening and passed to FFI by descriptor path.
+  This staging file is only the user-selected original input, never decrypted
+  vault media or thumbnails; stale `durgo-import-*` files are cleaned on app
+  start.
 
 ## Notes for developers
 

@@ -1,8 +1,14 @@
 package com.yourdomain.durgo
 
 import android.app.Application
+import android.content.Context
+import android.net.Uri
+import android.provider.OpenableColumns
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.lifecycle.AndroidViewModel
 import java.io.File
+import java.util.Locale
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -11,14 +17,21 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import uniffi.vault_ffi.CancelToken
 import uniffi.vault_ffi.FfiException
+import uniffi.vault_ffi.ImportPolicy
+import uniffi.vault_ffi.ImportResult
+import uniffi.vault_ffi.ItemInfo
+import uniffi.vault_ffi.MediaKind
 import uniffi.vault_ffi.Progress
 import uniffi.vault_ffi.ProgressListener
 import uniffi.vault_ffi.RecoveryConfirmer
+import uniffi.vault_ffi.ScrubStatus
+import uniffi.vault_ffi.ThumbnailFormat
 import uniffi.vault_ffi.Vault
 import uniffi.vault_ffi.createVault
 import uniffi.vault_ffi.unlockWithPassphrase
@@ -57,6 +70,52 @@ sealed interface AppScreen {
   data class Unlocked(val message: String) : AppScreen
 }
 
+data class GalleryItem(
+  val id: String,
+  val name: String,
+  val mime: String,
+  val kind: MediaKind,
+  val scrub: ScrubStatus,
+  val size: ULong,
+  val chunkSize: ULong,
+  val hasThumbnail: Boolean,
+  val thumbnail: ImageBitmap?,
+)
+
+data class ConsentPrompt(
+  val fileName: String,
+  val body: String,
+)
+
+data class ViewerState(
+  val item: GalleryItem,
+  val image: ImageBitmap? = null,
+  val loading: Boolean = false,
+  val error: String? = null,
+)
+
+data class GalleryUiState(
+  val items: List<GalleryItem> = emptyList(),
+  val loading: Boolean = false,
+  val notice: String? = null,
+  val importing: Boolean = false,
+  val importIndex: Int = 0,
+  val importTotal: Int = 0,
+  val importCompleted: ULong = 0u,
+  val importTotalBytes: ULong? = null,
+  val pendingConsent: ConsentPrompt? = null,
+  val viewer: ViewerState? = null,
+  val deleteCandidate: GalleryItem? = null,
+  val deleting: Boolean = false,
+)
+
+private sealed interface FileImport {
+  data class Imported(val result: ImportResult) : FileImport
+  data object Skipped : FileImport
+  data object Cancelled : FileImport
+  data object Failed : FileImport
+}
+
 class DurgoViewModel(application: Application) : AndroidViewModel(application) {
   private val vaultDir = File(application.filesDir, "vault")
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -64,14 +123,36 @@ class DurgoViewModel(application: Application) : AndroidViewModel(application) {
   private val _screen = MutableStateFlow<AppScreen>(initialScreen())
   val screen: StateFlow<AppScreen> = _screen.asStateFlow()
 
+  private val _gallery = MutableStateFlow(GalleryUiState())
+  val gallery: StateFlow<GalleryUiState> = _gallery.asStateFlow()
+
   @Volatile
   private var operationId: Long = 0L
 
   @Volatile
+  private var importId: Long = 0L
+
+  @Volatile
+  private var currentImportRun: Long = 0L
+
+  @Volatile
   private var pendingConfirmation: CompletableDeferred<Boolean>? = null
+
+  @Volatile
+  private var pendingConsentDecision: CompletableDeferred<Boolean>? = null
+
+  @Volatile
+  private var activeImportToken: CancelToken? = null
+
+  @Volatile
+  private var pickerPending = false
 
   private var activeToken: CancelToken? = null
   private var activeVault: Vault? = null
+
+  init {
+    cleanStaleImportFiles(application)
+  }
 
   private fun initialScreen(): AppScreen =
     if (vaultDir.exists()) AppScreen.Unlock() else AppScreen.Create()
@@ -101,6 +182,20 @@ class DurgoViewModel(application: Application) : AndroidViewModel(application) {
     activeToken?.cancel()
     activeToken = null
     operationId += 1
+  }
+
+  private fun cancelImportInternal() {
+    importId += 1
+    currentImportRun = 0L
+    pendingConsentDecision?.complete(false)
+    pendingConsentDecision = null
+    activeImportToken?.cancel()
+    activeImportToken = null
+  }
+
+  private fun clearGallery() {
+    cancelImportInternal()
+    _gallery.value = GalleryUiState()
   }
 
   fun onPasswordChanged(value: String) {
@@ -176,9 +271,16 @@ class DurgoViewModel(application: Application) : AndroidViewModel(application) {
             activeVault = vault
             activeToken = null
             pendingConfirmation = null
+            clearGallery()
+            _gallery.update { it.copy(loading = true) }
             _screen.value = AppScreen.Unlocked("Your vault is ready and unlocked.")
+            refreshGallery(vault, id)
           } else {
-            runCatching { vault.lock() }
+            try {
+              vault.lock()
+            } catch (_: Throwable) {
+              // Session is dropped; keys are zeroized on drop.
+            }
           }
         }
       } catch (error: FfiException) {
@@ -239,6 +341,7 @@ class DurgoViewModel(application: Application) : AndroidViewModel(application) {
 
   fun showUnlock() {
     cancelInflight()
+    clearGallery()
     lockActiveVault()
     _screen.value = AppScreen.Unlock()
   }
@@ -316,7 +419,10 @@ class DurgoViewModel(application: Application) : AndroidViewModel(application) {
           if (id == operationId) {
             activeVault = vault
             activeToken = null
+            clearGallery()
+            _gallery.update { it.copy(loading = true) }
             _screen.value = AppScreen.Unlocked("Your password was changed and your vault is unlocked.")
+            refreshGallery(vault, id)
           } else {
             try {
               vault.lock()
@@ -415,9 +521,16 @@ class DurgoViewModel(application: Application) : AndroidViewModel(application) {
           if (id == operationId) {
             activeVault = vault
             activeToken = null
+            clearGallery()
+            _gallery.update { it.copy(loading = true) }
             _screen.value = AppScreen.Unlocked("Your vault is unlocked on this device.")
+            refreshGallery(vault, id)
           } else {
-            runCatching { vault.lock() }
+            try {
+              vault.lock()
+            } catch (_: Throwable) {
+              // Session is dropped; keys are zeroized on drop.
+            }
           }
         }
       } catch (error: FfiException) {
@@ -469,20 +582,467 @@ class DurgoViewModel(application: Application) : AndroidViewModel(application) {
     _screen.value = AppScreen.Unlock()
   }
 
+  fun isPickerPending(): Boolean = pickerPending
+
+  fun onPickerLaunched() {
+    pickerPending = true
+  }
+
+  fun onPickerResult() {
+    pickerPending = false
+  }
+
+  fun onForeground() {
+    if (pickerPending) {
+      // Returned from the picker without a result (for example via Home);
+      // lock as for any other background exit.
+      onBackground()
+    }
+  }
+
   fun lockVault() {
     cancelInflight()
+    clearGallery()
     lockActiveVault()
     _screen.value = if (vaultDir.exists()) AppScreen.Unlock() else AppScreen.Create()
   }
 
   fun onBackground() {
     cancelInflight()
+    clearGallery()
     lockActiveVault()
     _screen.value = if (vaultDir.exists()) AppScreen.Unlock() else AppScreen.Create()
   }
 
+  // ── Gallery and import ───────────────────────────────────────────────
+
+  private suspend fun loadGalleryItems(vault: Vault, cancel: CancelToken? = null): List<GalleryItem>? {
+    return try {
+      val raw: List<ItemInfo> = vault.listItems(cancel)
+      raw.map { info ->
+        val thumbnail = if (info.hasThumbnail) {
+          try {
+            val data = vault.getThumbnail(info.fileId, cancel)?.data
+            decodeStoredThumbnail(data)?.asImageBitmap()
+          } catch (_: Throwable) {
+            null
+          }
+        } else {
+          null
+        }
+        GalleryItem(
+          id = bytesToHex(info.fileId),
+          name = info.name.toString(Charsets.UTF_8),
+          mime = info.mime,
+          kind = info.kind,
+          scrub = info.scrub,
+          size = info.size,
+          chunkSize = info.chunkSize,
+          hasThumbnail = info.hasThumbnail,
+          thumbnail = thumbnail,
+        )
+      }
+    } catch (_: Throwable) {
+      null
+    }
+  }
+
+  private fun refreshGallery(vault: Vault, id: Long) {
+    scope.launch(Dispatchers.IO) {
+      val items = loadGalleryItems(vault) ?: return@launch
+      withContext(Dispatchers.Main.immediate) {
+        if (id == operationId && activeVault === vault) {
+          _gallery.update { it.copy(items = items, loading = false) }
+        }
+      }
+    }
+  }
+
+  private fun queryDisplayName(context: Context, uri: Uri): String {
+    val raw = try {
+      context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+        ?.use { cursor ->
+          if (cursor.moveToFirst()) {
+            val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+            if (index >= 0 && !cursor.isNull(index)) cursor.getString(index) else null
+          } else {
+            null
+          }
+        }
+    } catch (_: Throwable) {
+      null
+    }
+    val trimmed = raw?.trim().orEmpty()
+    return if (trimmed.isEmpty() || trimmed == "." || trimmed == "..") "file" else trimmed
+  }
+
+  private fun needsUnscrubbedConsent(error: FfiException): Boolean = when (error) {
+    is FfiException.MediaUnsupported,
+    is FfiException.MediaUnsupportedFeature,
+    is FfiException.MediaOrientationUnsupported,
+    is FfiException.MediaLocationConsentRequired,
+    -> true
+    else -> false
+  }
+
+  private fun consentBody(error: FfiException, fileName: String, mime: String): String {
+    val lowerMime = mime.lowercase(Locale.ROOT)
+    val lowerName = fileName.lowercase(Locale.ROOT)
+    val heic = lowerMime == "image/heic" || lowerMime == "image/heif" || lowerMime == "image/avif" ||
+      lowerName.endsWith(".heic") || lowerName.endsWith(".heif") || lowerName.endsWith(".avif")
+    val flac = lowerMime == "audio/flac" || lowerName.endsWith(".flac")
+    return when {
+      heic -> "This file is HEIC, HEIF or AVIF. Durgo cannot remove its metadata in this version. Storing the original keeps everything, including location data that may be embedded in the file."
+      flac -> "This file is FLAC. Durgo cannot remove its metadata in this version. Storing the original keeps embedded tags and other metadata, including any location data."
+      error is FfiException.MediaUnsupported || error is FfiException.MediaUnsupportedFeature ->
+        "This file can't be scrubbed safely in this version. Storing the original keeps everything in the file, including any location data, timestamps and device details."
+      else -> "Durgo couldn't remove the metadata from this file. Storing the original keeps everything in the file, including any location data and other metadata."
+    }
+  }
+
+  private suspend fun askConsent(fileName: String, mime: String, error: FfiException): Boolean {
+    val decision = CompletableDeferred<Boolean>()
+    pendingConsentDecision = decision
+    val prompt = ConsentPrompt(fileName = fileName, body = consentBody(error, fileName, mime))
+    withContext(Dispatchers.Main.immediate) {
+      _gallery.update { it.copy(pendingConsent = prompt) }
+    }
+    val accepted = decision.await()
+    if (pendingConsentDecision === decision) pendingConsentDecision = null
+    withContext(Dispatchers.Main.immediate) {
+      _gallery.update { if (it.pendingConsent === prompt) it.copy(pendingConsent = null) else it }
+    }
+    return accepted
+  }
+
+  fun respondConsent(accepted: Boolean) {
+    pendingConsentDecision?.complete(accepted)
+    pendingConsentDecision = null
+    _gallery.update { it.copy(pendingConsent = null) }
+  }
+
+  private suspend fun importOne(
+    vault: Vault,
+    sourcePath: String,
+    name: String,
+    mime: String,
+    token: CancelToken,
+    progress: ProgressListener,
+  ): FileImport {
+    val nameBytes = name.toByteArray(Charsets.UTF_8)
+    try {
+      val result = vault.importFile(sourcePath, nameBytes, null, ImportPolicy.Scrub, token, progress)
+      return FileImport.Imported(result)
+    } catch (error: FfiException) {
+      if (error is FfiException.Cancelled) return FileImport.Cancelled
+      if (!needsUnscrubbedConsent(error)) return FileImport.Failed
+      val accepted = askConsent(name, mime, error)
+      if (!accepted) return FileImport.Skipped
+      if (token.isCancelled()) return FileImport.Cancelled
+      return try {
+        val result = vault.importFile(
+          sourcePath = sourcePath,
+          name = nameBytes,
+          folderId = null,
+          policy = ImportPolicy.PreserveOriginal(
+            acceptMetadataWarning = true,
+            acceptLocationDataConsent = true,
+          ),
+          cancel = token,
+          progress = progress,
+        )
+        FileImport.Imported(result)
+      } catch (retry: FfiException) {
+        if (retry is FfiException.Cancelled) FileImport.Cancelled else FileImport.Failed
+      }
+    } catch (_: Throwable) {
+      return FileImport.Failed
+    }
+  }
+
+  private fun generateThumbnail(vault: Vault, result: ImportResult, token: CancelToken) {
+    val info = try {
+      vault.listItems(token).firstOrNull { it.fileId.contentEquals(result.fileId) }
+    } catch (_: Throwable) {
+      null
+    } ?: return
+    if (info.kind != MediaKind.IMAGE && info.kind != MediaKind.VIDEO) return
+    val chunkBytes = (info.chunkSize.takeIf { it > 0u } ?: (4u * 1024u * 1024u)).toLong()
+    val bytes = try {
+      when (info.kind) {
+        MediaKind.IMAGE -> createImageThumbnail(vault, result.fileId, info.size.toLong(), chunkBytes, token)
+        MediaKind.VIDEO -> createVideoThumbnail(vault, result.fileId, info.size.toLong(), chunkBytes, token)
+        else -> null
+      }
+    } catch (_: Throwable) {
+      null
+    } ?: return
+    try {
+      vault.setThumbnail(result.fileId, ThumbnailFormat.JPEG, bytes, token)
+    } catch (_: Throwable) {
+      // A missing thumbnail is valid; import itself already succeeded.
+    } finally {
+      bytes.fill(0)
+    }
+  }
+
+  fun importUris(uris: List<Uri>) {
+    if (uris.isEmpty()) return
+    val vault = activeVault ?: return
+    if (_gallery.value.importing) return
+    val id = operationId
+    val myImport = ++importId
+    currentImportRun = myImport
+    val token = CancelToken()
+    activeImportToken = token
+    val context: Context = getApplication()
+    _gallery.update {
+      it.copy(
+        importing = true,
+        importIndex = 0,
+        importTotal = uris.size,
+        importCompleted = 0u,
+        importTotalBytes = null,
+        pendingConsent = null,
+        notice = null,
+      )
+    }
+
+    scope.launch(Dispatchers.IO) {
+      var imported = 0
+      var skipped = 0
+      var failed = 0
+      var cancelled = false
+      try {
+        for ((index, uri) in uris.withIndex()) {
+          if (token.isCancelled() || myImport != importId || id != operationId) {
+            cancelled = token.isCancelled()
+            break
+          }
+          withContext(Dispatchers.Main.immediate) {
+            if (myImport == importId) {
+              _gallery.update { it.copy(importIndex = index + 1, importCompleted = 0u, importTotalBytes = null) }
+            }
+          }
+          val name = queryDisplayName(context, uri)
+          val mime = context.contentResolver.getType(uri) ?: ""
+          val source = prepareImportSource(context, uri) { token.isCancelled() }
+          if (source == null) {
+            if (token.isCancelled()) {
+              cancelled = true
+              break
+            }
+            failed += 1
+            continue
+          }
+          try {
+            val progress = object : ProgressListener {
+              override fun onProgress(progress: Progress) {
+                if (myImport != importId) return
+                scope.launch(Dispatchers.Main.immediate) {
+                  if (myImport == importId) {
+                    _gallery.update {
+                      it.copy(
+                        importCompleted = progress.completed,
+                        importTotalBytes = progress.total,
+                      )
+                    }
+                  }
+                }
+              }
+            }
+            val outcome = try {
+              importOne(vault, source.sourcePath, name, mime, token, progress)
+            } finally {
+              source.close()
+            }
+            when (outcome) {
+              is FileImport.Imported -> {
+                imported += 1
+                generateThumbnail(vault, outcome.result, token)
+              }
+              FileImport.Skipped -> skipped += 1
+              FileImport.Cancelled -> {
+                cancelled = true
+              }
+              FileImport.Failed -> failed += 1
+            }
+            if (cancelled) break
+          } catch (_: Throwable) {
+            source.close()
+            failed += 1
+          }
+        }
+
+        if (token.isCancelled()) cancelled = true
+        if (id == operationId && activeVault === vault) {
+          val refreshed = loadGalleryItems(vault)
+          withContext(Dispatchers.Main.immediate) {
+            if (id == operationId && activeVault === vault) {
+              if (refreshed != null) {
+                _gallery.update { it.copy(items = refreshed) }
+              }
+            }
+          }
+        }
+      } finally {
+        val userCancelled = currentImportRun == 0L && id == operationId && activeVault === vault
+        val ownsState = myImport == importId || userCancelled
+        if (ownsState) {
+          if (currentImportRun == myImport) currentImportRun = 0L
+          activeImportToken = null
+          pendingConsentDecision = null
+          val notice = when {
+            cancelled && imported > 0 -> "Import cancelled. $imported already added to your vault."
+            cancelled -> "Import cancelled."
+            imported > 0 && skipped == 0 && failed == 0 -> "$imported added to your vault."
+            imported > 0 -> "$imported added, ${skipped + failed} not added."
+            skipped > 0 && failed == 0 -> "Nothing was added."
+            failed > 0 && skipped > 0 -> "Couldn't import $failed file${if (failed == 1) "" else "s"}; ${skipped} skipped."
+            failed > 0 -> "Couldn't import $failed file${if (failed == 1) "" else "s"}."
+            else -> null
+          }
+          withContext(Dispatchers.Main.immediate) {
+            if (myImport == importId || (currentImportRun == 0L && id == operationId && activeVault === vault)) {
+              _gallery.update {
+                it.copy(
+                  importing = false,
+                  importIndex = 0,
+                  importTotal = 0,
+                  importCompleted = 0u,
+                  importTotalBytes = null,
+                  pendingConsent = null,
+                  notice = notice,
+                )
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  fun cancelImport() {
+    if (!_gallery.value.importing) return
+    cancelImportInternal()
+    _gallery.update {
+      it.copy(
+        importing = false,
+        pendingConsent = null,
+        importIndex = 0,
+        importTotal = 0,
+        importCompleted = 0u,
+        importTotalBytes = null,
+        notice = "Import cancelled.",
+      )
+    }
+  }
+
+  fun openViewer(item: GalleryItem) {
+    val vault = activeVault ?: return
+    val id = operationId
+    if (item.kind != MediaKind.IMAGE) {
+      _gallery.update { it.copy(viewer = ViewerState(item = item, loading = false)) }
+      return
+    }
+    _gallery.update { it.copy(viewer = ViewerState(item = item, loading = true)) }
+    scope.launch(Dispatchers.IO) {
+      val bitmap = try {
+        decodeImageFromVault(
+          vault = vault,
+          fileId = hexToBytes(item.id),
+          size = item.size.toLong(),
+          maxDimension = 2048,
+          chunkBytes = item.chunkSize.toLong().takeIf { it > 0L } ?: (4L * 1024L * 1024L),
+          cancel = null,
+        )
+      } catch (_: Throwable) {
+        null
+      }
+      withContext(Dispatchers.Main.immediate) {
+        if (id == operationId && activeVault === vault && _gallery.value.viewer?.item?.id == item.id) {
+          _gallery.update {
+            it.copy(
+              viewer = it.viewer?.copy(
+                image = bitmap?.asImageBitmap(),
+                loading = false,
+                error = if (bitmap == null) "Couldn't open this photo." else null,
+              ),
+            )
+          }
+        }
+      }
+    }
+  }
+
+  fun closeViewer() {
+    _gallery.update { it.copy(viewer = null) }
+  }
+
+  fun requestDelete(item: GalleryItem) {
+    _gallery.update { it.copy(deleteCandidate = item) }
+  }
+
+  fun cancelDelete() {
+    if (!_gallery.value.deleting) {
+      _gallery.update { it.copy(deleteCandidate = null) }
+    }
+  }
+
+  fun confirmDelete() {
+    val item = _gallery.value.deleteCandidate ?: return
+    if (_gallery.value.deleting) return
+    val vault = activeVault ?: return
+    val id = operationId
+    _gallery.update { it.copy(deleting = true) }
+    scope.launch(Dispatchers.IO) {
+      try {
+        vault.deleteItem(hexToBytes(item.id), null)
+        val refreshed = loadGalleryItems(vault)
+        withContext(Dispatchers.Main.immediate) {
+          if (id == operationId) {
+            _gallery.update {
+              it.copy(
+                items = refreshed ?: it.items.filterNot { existing -> existing.id == item.id },
+                viewer = if (it.viewer?.item?.id == item.id) null else it.viewer,
+                deleteCandidate = null,
+                deleting = false,
+                notice = "Deleted from your vault. The original file was not changed.",
+              )
+            }
+          }
+        }
+      } catch (error: FfiException) {
+        withContext(Dispatchers.Main.immediate) {
+          if (id == operationId) {
+            _gallery.update {
+              it.copy(
+                deleting = false,
+                deleteCandidate = null,
+                notice = readableError(error.message, "Couldn't delete this item."),
+              )
+            }
+          }
+        }
+      } catch (_: Throwable) {
+        withContext(Dispatchers.Main.immediate) {
+          if (id == operationId) {
+            _gallery.update {
+              it.copy(
+                deleting = false,
+                deleteCandidate = null,
+                notice = "Couldn't delete this item.",
+              )
+            }
+          }
+        }
+      }
+    }
+  }
+
   override fun onCleared() {
     cancelInflight()
+    clearGallery()
     lockActiveVault()
     scope.cancel()
     super.onCleared()
