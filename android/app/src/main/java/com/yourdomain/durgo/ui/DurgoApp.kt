@@ -733,7 +733,7 @@ private fun UnlockedScreen(state: AppScreen.Unlocked, viewModel: DurgoViewModel)
     playerState !is PlayerState.Idle -> PlayerScreen(playerState, viewModel)
     viewer != null -> ViewerScreen(viewer, gallery.deleting, viewModel)
     panel == AppPanel.BACKUP -> BackupPanelScreen(viewModel, onClose = viewModel::closePanel)
-    panel == AppPanel.SECURITY -> SecurityPanelScreen(viewModel)
+    panel == AppPanel.SECURITY -> SecurityPanelScreen(viewModel, onClose = viewModel::closePanel)
     else -> GalleryScreen(
       state = state,
       gallery = gallery,
@@ -759,36 +759,6 @@ private fun UnlockedScreen(state: AppScreen.Unlocked, viewModel: DurgoViewModel)
   val deleteCandidate = gallery.deleteCandidate
   if (deleteCandidate != null) {
     DeleteDialog(deleteCandidate, gallery.deleting, viewModel)
-  }
-}
-
-@Composable
-private fun SecurityPanelScreen(viewModel: DurgoViewModel) {
-  // Replaced by change-password / recovery-words controls in the security step.
-  PlaceholderPanel(
-    title = "Password & recovery",
-    body = "Change your password or replace your 24 recovery words. This screen is being added next.",
-    onBack = viewModel::closePanel,
-  )
-}
-
-@Composable
-private fun PlaceholderPanel(title: String, body: String, onBack: () -> Unit) {
-  Column(
-    modifier = Modifier
-      .fillMaxSize()
-      .background(InkDeep)
-      .navigationBarsPadding()
-      .statusBarsPadding()
-      .padding(20.dp),
-  ) {
-    TextButton(onClick = onBack, modifier = Modifier.testTag("panel_back")) {
-      Text("Back", color = Sage)
-    }
-    Spacer(Modifier.height(24.dp))
-    Text(title, style = MaterialTheme.typography.headlineMedium, color = Mist)
-    Spacer(Modifier.height(12.dp))
-    Text(body, style = MaterialTheme.typography.bodyLarge, color = MistMuted)
   }
 }
 

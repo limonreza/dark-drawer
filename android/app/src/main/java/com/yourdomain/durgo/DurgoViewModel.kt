@@ -130,6 +130,14 @@ enum class BackupBusyKind { EXPORT, QUICK_VERIFY, FULL_VERIFY, RESTORE }
 
 enum class BackupFormatChoice { ARCHIVE, FOLDER, PARTS }
 
+data class SecurityUiState(
+  val busy: Boolean = false,
+  val error: String? = null,
+  val passwordChanged: Boolean = false,
+  val recoveryWords: List<String>? = null,
+  val recoveryDone: Boolean = false,
+)
+
 data class BackupUiState(
   val busy: Boolean = false,
   val busyKind: BackupBusyKind? = null,
@@ -184,6 +192,12 @@ class DurgoViewModel(application: Application) : AndroidViewModel(application) {
 
   private val _backup = MutableStateFlow(BackupUiState())
   val backup: StateFlow<BackupUiState> = _backup.asStateFlow()
+
+  private val _security = MutableStateFlow(SecurityUiState())
+  val security: StateFlow<SecurityUiState> = _security.asStateFlow()
+
+  @Volatile
+  private var pendingRecoveryRotation: CompletableDeferred<Boolean>? = null
 
   private val _welcomeRestore = MutableStateFlow(false)
   val welcomeRestore: StateFlow<Boolean> = _welcomeRestore.asStateFlow()
@@ -261,6 +275,8 @@ class DurgoViewModel(application: Application) : AndroidViewModel(application) {
   private fun cancelInflight() {
     pendingConfirmation?.complete(false)
     pendingConfirmation = null
+    pendingRecoveryRotation?.complete(false)
+    pendingRecoveryRotation = null
     activeToken?.cancel()
     activeToken = null
     operationId += 1
@@ -278,6 +294,7 @@ class DurgoViewModel(application: Application) : AndroidViewModel(application) {
   private fun clearGallery() {
     cancelImportInternal()
     _gallery.value = GalleryUiState()
+    _security.value = SecurityUiState()
   }
 
   fun onPasswordChanged(value: String) {
@@ -1541,6 +1558,136 @@ class DurgoViewModel(application: Application) : AndroidViewModel(application) {
     -> "The backup is incomplete, damaged, or the password/recovery words are wrong."
     is FfiException.Cancelled -> "The operation was cancelled."
     else -> readableError(error.message, fallback)
+  }
+
+  // ── Security: change password and rotate recovery words ────────────────
+
+  fun clearSecurityNotice() {
+    _security.update { it.copy(error = null, passwordChanged = false, recoveryDone = false) }
+  }
+
+  fun changePassword(currentPassword: String, newPassword: String, confirmPassword: String) {
+    val vault = activeVault ?: return
+    if (_security.value.busy) return
+    val validation = when {
+      currentPassword.isEmpty() -> "Enter your current password."
+      newPassword.codePointCount(0, newPassword.length) < 12 ->
+        "The new password needs at least 12 characters."
+      newPassword != confirmPassword -> "The new passwords do not match."
+      newPassword.toByteArray(Charsets.UTF_8).size > 4096 -> "That password is too long."
+      else -> null
+    }
+    if (validation != null) {
+      _security.value = SecurityUiState(error = validation)
+      return
+    }
+    val currentBytes = currentPassword.toByteArray(Charsets.UTF_8)
+    val newBytes = newPassword.toByteArray(Charsets.UTF_8)
+    val token = CancelToken()
+    activeToken = token
+    _security.value = SecurityUiState(busy = true)
+    scope.launch(Dispatchers.IO) {
+      try {
+        vault.changePassphrase(currentBytes, newBytes, token)
+        withContext(Dispatchers.Main.immediate) {
+          activeToken = null
+          _security.value = SecurityUiState(passwordChanged = true)
+        }
+      } catch (error: FfiException) {
+        withContext(Dispatchers.Main.immediate) {
+          activeToken = null
+          _security.value = SecurityUiState(
+            error = when (error) {
+              is FfiException.WrongCredentialOrDamagedHeader -> "Your current password is incorrect."
+              is FfiException.Cancelled -> "Password change cancelled."
+              else -> readableError(error.message, "Couldn't change the password.")
+            },
+          )
+        }
+      } catch (_: Throwable) {
+        withContext(Dispatchers.Main.immediate) {
+          activeToken = null
+          _security.value = SecurityUiState(error = "Couldn't change the password.")
+        }
+      } finally {
+        currentBytes.fill(0)
+        newBytes.fill(0)
+      }
+    }
+  }
+
+  fun startRecoveryRotation(currentPassword: String) {
+    val vault = activeVault ?: return
+    if (_security.value.busy) return
+    if (currentPassword.isEmpty()) {
+      _security.value = SecurityUiState(error = "Enter your current password to authorize this.")
+      return
+    }
+    val currentBytes = currentPassword.toByteArray(Charsets.UTF_8)
+    val token = CancelToken()
+    activeToken = token
+    _security.value = SecurityUiState(busy = true)
+
+    val confirmer = object : RecoveryConfirmer {
+      override fun confirmRecoveryKey(mnemonic: ByteArray): Boolean {
+        val decoded = mnemonic.toString(Charsets.UTF_8)
+        mnemonic.fill(0)
+        val words = decoded.split(Regex("\\s+")).filter { it.isNotBlank() }
+        val decision = CompletableDeferred<Boolean>()
+        pendingRecoveryRotation = decision
+        scope.launch(Dispatchers.Main.immediate) {
+          _security.value = SecurityUiState(busy = true, recoveryWords = words)
+        }
+        return runBlocking { decision.await() }
+      }
+    }
+
+    scope.launch(Dispatchers.IO) {
+      try {
+        vault.rotateRecoveryKey(
+          credential = VaultCredential.Passphrase(currentBytes),
+          confirmer = confirmer,
+          cancel = token,
+        )
+        withContext(Dispatchers.Main.immediate) {
+          pendingRecoveryRotation = null
+          activeToken = null
+          _security.value = SecurityUiState(recoveryDone = true)
+        }
+      } catch (error: FfiException) {
+        withContext(Dispatchers.Main.immediate) {
+          pendingRecoveryRotation = null
+          activeToken = null
+          _security.value = SecurityUiState(
+            error = when (error) {
+              is FfiException.WrongCredentialOrDamagedHeader -> "Your current password is incorrect."
+              is FfiException.Cancelled -> "Recovery replacement cancelled."
+              else -> readableError(error.message, "Couldn't replace the recovery words.")
+            },
+          )
+        }
+      } catch (_: Throwable) {
+        withContext(Dispatchers.Main.immediate) {
+          pendingRecoveryRotation = null
+          activeToken = null
+          _security.value = SecurityUiState(error = "Couldn't replace the recovery words.")
+        }
+      } finally {
+        currentBytes.fill(0)
+      }
+    }
+  }
+
+  fun confirmRecoveryRotation() {
+    pendingRecoveryRotation?.complete(true)
+    pendingRecoveryRotation = null
+  }
+
+  fun cancelRecoveryRotation() {
+    pendingRecoveryRotation?.complete(false)
+    pendingRecoveryRotation = null
+    activeToken?.cancel()
+    _security.value = SecurityUiState(error = "Recovery replacement cancelled.")
   }
 
   override fun onCleared() {

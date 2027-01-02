@@ -53,6 +53,11 @@ class GalleryRecencyStore(context: Context) {
     return result
   }
 
+  /** Drops all device-local ordering data (used by full wipe / restore). */
+  fun clear() {
+    prefs.edit().clear().apply()
+  }
+
   /** Explicitly marks one file as the most recently added (after import). */
   fun markNewest(id: String) {
     var counter = prefs.getLong(KEY_COUNTER, 0L) + 1L
