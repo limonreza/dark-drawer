@@ -168,7 +168,9 @@ export/verify/restore screens, and in-app password/recovery replacement.
   `filesDir/backup-staging/<operation>-<timestamp>/`. The directory is deleted
   in `finally` for success, error and cancel, and
   `BackupStorage.cleanStaleStaging` removes leftover operation directories at
-  startup. The staged bytes are ciphertext bundles, not decrypted media.
+  startup. The staged bytes are ciphertext bundles, not decrypted media. The
+  final success/error UI state for export, verify and restore is published
+  only after the staging directory has been deleted.
 - *Crash-restart and error cleanup are automated.*
   `StagingCleanupTest.startup_removesStaleImportAndBackupStaging` creates a
   stale `durgo-import-*` file plus stale `export-*`/`source-*` backup
@@ -183,6 +185,21 @@ export/verify/restore screens, and in-app password/recovery replacement.
   backup staging `finally` cleanup. `PlaybackDataSourceTest` proves exact
   full/seek/chunk-window reads, ExoPlayer prepare/play/seek over the range
   source, and that locking releases the player and makes further reads fail.
+- *Picker and background behavior.* `BackupScreen` marks the ViewModel picker
+  state around every CreateDocument/OpenDocument/OpenDocumentTree launch so
+  the temporary DocumentsUI activity does not trigger the lock-on-background
+  path; the result callback clears it. This was verified by exporting,
+  verifying and wipe-restoring through the real DocumentsUI UI on the
+  emulator. Leaving the picker through Home still locks when the app returns.
+
+**Direct verification (2026-01-02, API 37 emulator):** real DocumentsUI single
+file export → full verify (4 items, 1 folder, 4 blobs) → restore and replace
+→ unlock showed the restored gallery, with `files/backup-staging/` empty
+afterwards. Gallery, backup, security, photo viewer and video player were
+checked at 360×640 dp, 150% and 200% font scale, and landscape; the release
+build (debug-key signed locally) had `SECURE` in its window flags and
+`screencap`/recents previews were black.
+
 - *Local ordering metadata.* `GalleryRecencyStore` keeps only random file IDs
   plus a monotonic order in app-private SharedPreferences so newest imports
   sort first without a wire timestamp; it is excluded from backups and cleared

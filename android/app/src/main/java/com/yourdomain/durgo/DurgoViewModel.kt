@@ -1331,6 +1331,7 @@ class DurgoViewModel(application: Application) : AndroidViewModel(application) {
     val id = operationId
     scope.launch(Dispatchers.IO) {
       val stageDir = File(BackupStorage.stagingRoot(app), "export-${System.currentTimeMillis()}")
+      var finalState: BackupUiState? = null
       try {
         stageDir.mkdirs()
         val (ffiFormat, ffiDestination) = when (format) {
@@ -1358,23 +1359,20 @@ class DurgoViewModel(application: Application) : AndroidViewModel(application) {
           BackupFormatChoice.FOLDER, BackupFormatChoice.PARTS ->
             BackupStorage.copyDirToTree(app, File(ffiDestination), destination)
         }
-        if (id == operationId) {
-          _backup.value = BackupUiState(
-            result = "Backup saved (${result.blobCount} blobs, ${formatBackupSize(result.blobBytes)}). " +
-              "Keep a copy outside this phone — for example on encrypted external storage or a computer.",
-          )
-        }
+        finalState = BackupUiState(
+          result = "Backup saved (${result.blobCount} blobs, ${formatBackupSize(result.blobBytes)}). " +
+            "Keep a copy outside this phone — for example on encrypted external storage or a computer.",
+        )
       } catch (_: BackupCancelled) {
-        if (id == operationId) _backup.value = BackupUiState(error = "Backup cancelled.")
+        finalState = BackupUiState(error = "Backup cancelled.")
       } catch (error: FfiException) {
-        if (id == operationId) {
-          _backup.value = BackupUiState(error = backupErrorMessage(error, "Couldn't create the backup."))
-        }
+        finalState = BackupUiState(error = backupErrorMessage(error, "Couldn't create the backup."))
       } catch (_: Throwable) {
-        if (id == operationId) _backup.value = BackupUiState(error = "Couldn't save the backup at the selected location.")
+        finalState = BackupUiState(error = "Couldn't save the backup at the selected location.")
       } finally {
         BackupStorage.deleteQuietly(stageDir)
         backupToken = null
+        if (id == operationId) finalState?.let { _backup.value = it }
       }
     }
   }
@@ -1387,19 +1385,21 @@ class DurgoViewModel(application: Application) : AndroidViewModel(application) {
     val app = getApplication<Application>()
     scope.launch(Dispatchers.IO) {
       var stageDir: File? = null
+      var finalState: BackupUiState? = null
       try {
         val ffiSource = buildFfiSource(app, source, token) { dir -> stageDir = dir }
         val result = verifyBundleQuick(ffiSource, token)
-        _backup.value = BackupUiState(
+        finalState = BackupUiState(
           quickResult = "Quick check passed for ${result.kind}. ${result.label}",
         )
       } catch (error: FfiException) {
-        _backup.value = BackupUiState(error = backupErrorMessage(error, "Quick check failed; the backup may be damaged."))
+        finalState = BackupUiState(error = backupErrorMessage(error, "Quick check failed; the backup may be damaged."))
       } catch (_: Throwable) {
-        _backup.value = BackupUiState(error = "Couldn't read that backup.")
+        finalState = BackupUiState(error = "Couldn't read that backup.")
       } finally {
         BackupStorage.deleteQuietly(stageDir)
         backupToken = null
+        finalState?.let { _backup.value = it }
       }
     }
   }
@@ -1412,22 +1412,24 @@ class DurgoViewModel(application: Application) : AndroidViewModel(application) {
     val app = getApplication<Application>()
     scope.launch(Dispatchers.IO) {
       var stageDir: File? = null
+      var finalState: BackupUiState? = null
       try {
         val ffiSource = buildFfiSource(app, source, token) { dir -> stageDir = dir }
         val credential = buildCredential(credentialSecret, useRecovery)
         val result = verifyBundleFull(ffiSource, credential, token, backupProgressListener())
-        _backup.value = BackupUiState(
+        finalState = BackupUiState(
           fullResult = "Verified: ${result.items} items, ${result.folders} folders, " +
             "${result.blobs} blobs, generation ${result.generation}. " +
             if (result.readOnly) "This backup is read-only on this app version." else "All checks passed.",
         )
       } catch (error: FfiException) {
-        _backup.value = BackupUiState(error = backupErrorMessage(error, "Full verification failed."))
+        finalState = BackupUiState(error = backupErrorMessage(error, "Full verification failed."))
       } catch (_: Throwable) {
-        _backup.value = BackupUiState(error = "Couldn't verify that backup.")
+        finalState = BackupUiState(error = "Couldn't verify that backup.")
       } finally {
         BackupStorage.deleteQuietly(stageDir)
         backupToken = null
+        finalState?.let { _backup.value = it }
       }
     }
   }
@@ -1462,6 +1464,7 @@ class DurgoViewModel(application: Application) : AndroidViewModel(application) {
     val app = getApplication<Application>()
     scope.launch(Dispatchers.IO) {
       var stageDir: File? = null
+      var finalState: BackupUiState? = null
       try {
         if (wipeExisting) {
           vaultDir.deleteRecursively()
@@ -1493,14 +1496,15 @@ class DurgoViewModel(application: Application) : AndroidViewModel(application) {
           )
         }
       } catch (_: BackupCancelled) {
-        _backup.value = BackupUiState(error = "Restore cancelled. The previous vault was removed; restore again from your backup.")
+        finalState = BackupUiState(error = "Restore cancelled. The previous vault was removed; restore again from your backup.")
       } catch (error: FfiException) {
-        _backup.value = BackupUiState(error = backupErrorMessage(error, "Restore failed."))
+        finalState = BackupUiState(error = backupErrorMessage(error, "Restore failed."))
       } catch (_: Throwable) {
-        _backup.value = BackupUiState(error = "Restore failed. Check the backup file and its password.")
+        finalState = BackupUiState(error = "Restore failed. Check the backup file and its password.")
       } finally {
         BackupStorage.deleteQuietly(stageDir)
         backupToken = null
+        finalState?.let { _backup.value = it }
       }
     }
   }

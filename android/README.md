@@ -137,6 +137,9 @@ After a full device wipe or `pm clear`, **Restore from backup** is also
 available from the Create and Unlock screens. SAF URIs are staged as encrypted
 bundles in app-private `files/backup-staging/` only for the operation and
 removed afterwards (see `../THREAT_MODEL.md` §3.13 and ADR 0030 addendum).
+All export/verify pickers mark a picker as pending before launch, so the
+temporary DocumentsUI activity does not lock the vault; a cancelled picker
+clears the flag, and leaving the picker through Home still locks on return.
 
 ## Password and recovery words
 
@@ -155,6 +158,14 @@ restore, password change + recovery rotation, and stale staging cleanup:
 ```sh
 ./gradlew :app:connectedDebugAndroidTest
 ```
+
+Manual checks on the API 37 emulator used the real DocumentsUI picker for a
+single-file export → full verify → wipe and restore round trip. Gallery,
+backup, viewer, player and security screens were also checked at 360×640 dp
+(`wm size 720x1280`, density 320), at 150% and 200% font scale, and in
+landscape rotation. The release build (signed with the debug key only for
+local installation) sets `FLAG_SECURE`: `screencap` and the recents card show
+a black window.
 
 ## Notes for developers
 

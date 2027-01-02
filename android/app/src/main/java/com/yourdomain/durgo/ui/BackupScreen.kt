@@ -134,13 +134,22 @@ private fun ExportSection(viewModel: DurgoViewModel) {
   var partSize by remember { mutableStateOf(64L * 1024L * 1024L) }
   val archiveCreator = rememberLauncherForActivityResult(
     ActivityResultContracts.CreateDocument("application/octet-stream"),
-  ) { uri -> if (uri != null) viewModel.exportBackup(BackupFormatChoice.ARCHIVE, uri, null) }
+  ) { uri ->
+    viewModel.onPickerResult()
+    if (uri != null) viewModel.exportBackup(BackupFormatChoice.ARCHIVE, uri, null)
+  }
   val folderTree = rememberLauncherForActivityResult(
     ActivityResultContracts.OpenDocumentTree(),
-  ) { uri -> if (uri != null) viewModel.exportBackup(BackupFormatChoice.FOLDER, uri, null) }
+  ) { uri ->
+    viewModel.onPickerResult()
+    if (uri != null) viewModel.exportBackup(BackupFormatChoice.FOLDER, uri, null)
+  }
   val partsTree = rememberLauncherForActivityResult(
     ActivityResultContracts.OpenDocumentTree(),
-  ) { uri -> if (uri != null) viewModel.exportBackup(BackupFormatChoice.PARTS, uri, partSize) }
+  ) { uri ->
+    viewModel.onPickerResult()
+    if (uri != null) viewModel.exportBackup(BackupFormatChoice.PARTS, uri, partSize)
+  }
 
   SectionCard(title = "1. Export backup") {
     Text(
@@ -150,13 +159,19 @@ private fun ExportSection(viewModel: DurgoViewModel) {
     )
     Spacer(Modifier.height(12.dp))
     OutlinedButton(
-      onClick = { archiveCreator.launch("durgo-backup.drg") },
+      onClick = {
+        viewModel.onPickerLaunched()
+        archiveCreator.launch("durgo-backup.drg")
+      },
       modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("backup_export_archive"),
       shape = RoundedCornerShape(14.dp),
     ) { Text("Single backup file (.drg)", color = Sage) }
     Spacer(Modifier.height(8.dp))
     OutlinedButton(
-      onClick = { folderTree.launch(null) },
+      onClick = {
+        viewModel.onPickerLaunched()
+        folderTree.launch(null)
+      },
       modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("backup_export_folder"),
       shape = RoundedCornerShape(14.dp),
     ) { Text("Folder backup", color = Sage) }
@@ -176,7 +191,10 @@ private fun ExportSection(viewModel: DurgoViewModel) {
     }
     Spacer(Modifier.height(8.dp))
     OutlinedButton(
-      onClick = { partsTree.launch(null) },
+      onClick = {
+        viewModel.onPickerLaunched()
+        partsTree.launch(null)
+      },
       modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("backup_export_parts"),
       shape = RoundedCornerShape(14.dp),
     ) { Text("Split-part backup to a folder", color = Sage) }
@@ -192,13 +210,22 @@ private fun VerifyAndRestoreSection(viewModel: DurgoViewModel, allowWipeReplace:
 
   val archivePicker = rememberLauncherForActivityResult(
     ActivityResultContracts.OpenDocument(),
-  ) { uri -> if (uri != null) source = BackupSource.Archive(uri) }
+  ) { uri ->
+    viewModel.onPickerResult()
+    if (uri != null) source = BackupSource.Archive(uri)
+  }
   val partsPicker = rememberLauncherForActivityResult(
     ActivityResultContracts.OpenMultipleDocuments(),
-  ) { uris -> if (uris.isNotEmpty()) source = BackupSource.Parts(uris) }
+  ) { uris ->
+    viewModel.onPickerResult()
+    if (uris.isNotEmpty()) source = BackupSource.Parts(uris)
+  }
   val folderPicker = rememberLauncherForActivityResult(
     ActivityResultContracts.OpenDocumentTree(),
-  ) { uri -> if (uri != null) source = BackupSource.FolderTree(uri) }
+  ) { uri ->
+    viewModel.onPickerResult()
+    if (uri != null) source = BackupSource.FolderTree(uri)
+  }
 
   SectionCard(title = "2. Verify or restore") {
     Text(
@@ -208,19 +235,28 @@ private fun VerifyAndRestoreSection(viewModel: DurgoViewModel, allowWipeReplace:
     )
     Spacer(Modifier.height(10.dp))
     OutlinedButton(
-      onClick = { archivePicker.launch(arrayOf("*/*")) },
+      onClick = {
+        viewModel.onPickerLaunched()
+        archivePicker.launch(arrayOf("*/*"))
+      },
       modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp).testTag("backup_choose_archive"),
       shape = RoundedCornerShape(13.dp),
     ) { Text("Choose backup file", color = Sage) }
     Spacer(Modifier.height(8.dp))
     OutlinedButton(
-      onClick = { partsPicker.launch(arrayOf("*/*")) },
+      onClick = {
+        viewModel.onPickerLaunched()
+        partsPicker.launch(arrayOf("*/*"))
+      },
       modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp).testTag("backup_choose_parts"),
       shape = RoundedCornerShape(13.dp),
     ) { Text("Choose split-part files", color = Sage) }
     Spacer(Modifier.height(8.dp))
     OutlinedButton(
-      onClick = { folderPicker.launch(null) },
+      onClick = {
+        viewModel.onPickerLaunched()
+        folderPicker.launch(null)
+      },
       modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp).testTag("backup_choose_folder"),
       shape = RoundedCornerShape(13.dp),
     ) { Text("Choose backup folder", color = Sage) }
