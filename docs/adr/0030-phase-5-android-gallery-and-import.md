@@ -144,3 +144,46 @@ not write decrypted vault media or thumbnails to disk.
   phone media files, very large files/OOM behavior, metadata stripping on
   device beyond the Rust unit/integration tests, and playback for
   video/audio.
+
+## Addendum (2027-01-02): playback, backup staging and cleanup verification
+
+The same screen group was extended (commits `79cb618`, `07cefe0`, `cca8221`,
+`da689d9`) with Media3 playback over a custom `DataSource` backed by
+`Vault.readRange` (no HTTP server and no decrypted file on disk; the player is
+released on lock), a Photos/Albums/Files gallery redesign, backup
+export/verify/restore screens, and in-app password/recovery replacement.
+
+**Staging model and cleanup, per the Phase 5 review:**
+
+- *Import inputs.* Descriptor path is used directly whenever `/proc/self/fd`
+  can be reopened; otherwise only the user-selected original bytes are copied
+  to `cacheDir/durgo-import-*.tmp`, opened and immediately unlinked. The copy
+  loop observes cancellation per 64 KiB. The descriptor/source is closed in
+  `finally` on success, error and cancel, and `cleanStaleImportFiles` deletes
+  leftover `durgo-import-*` files in the ViewModel initializer. Cancellation
+  and backgrounding delete the unlinked source in `finally`; a forced process
+  death leaves at most an orphaned cache file that the next start removes.
+- *Backup bundles.* Because the bundle FFI is path-based and SAF returns
+  content/tree URIs, export/verify/restore stage **encrypted** bundles under
+  `filesDir/backup-staging/<operation>-<timestamp>/`. The directory is deleted
+  in `finally` for success, error and cancel, and
+  `BackupStorage.cleanStaleStaging` removes leftover operation directories at
+  startup. The staged bytes are ciphertext bundles, not decrypted media.
+- *Crash-restart and error cleanup are automated.*
+  `StagingCleanupTest.startup_removesStaleImportAndBackupStaging` creates a
+  stale `durgo-import-*` file plus stale `export-*`/`source-*` backup
+  directories, constructs the ViewModel (running the same init sweep as a
+  cold start), and asserts all are removed. Its
+  `failedBackupOperation_removesItsStagingDirectory` test stages a bad picked
+  archive, runs quick verify to failure, and asserts the operation's staging
+  directory is gone after the `finally` sweep.
+- *Round-trip coverage.* `BackupFlowTest` exports an archive through the
+  ViewModel/SAF-copy path, runs quick and full verify, wipes and restores the
+  vault, unlocks it and asserts the item survives; this also exercises the
+  backup staging `finally` cleanup. `PlaybackDataSourceTest` proves exact
+  full/seek/chunk-window reads, ExoPlayer prepare/play/seek over the range
+  source, and that locking releases the player and makes further reads fail.
+- *Local ordering metadata.* `GalleryRecencyStore` keeps only random file IDs
+  plus a monotonic order in app-private SharedPreferences so newest imports
+  sort first without a wire timestamp; it is excluded from backups and cleared
+  on wipe-and-restore. See `THREAT_MODEL.md` section 3.13.

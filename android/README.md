@@ -1,15 +1,17 @@
 # Durgo Android app
 
 Phase 5 Android shell: create/recover/unlock a vault, import photos and files
-through the system pickers, browse an encrypted gallery with thumbnails, view
-photos, and delete vault copies. Video/audio playback and backup/export screens
-are not part of this group yet.
+through the system pickers, browse a tabbed encrypted gallery (**Photos**,
+**Albums**, **Files**) with thumbnails, view photos, play encrypted video/audio
+with Media3, delete vault copies, export/verify/restore encrypted backups
+(folder, single file, split parts), and change the password or replace the 24
+recovery words.
 
-The app is Kotlin + Jetpack Compose (Media3 is wired in for later local-only
-playback). App ID and display name come from [`../branding.toml`](../branding.toml).
-There is no internet permission, no Google Play services dependency and no
-automatic OS backup. Debug builds intentionally allow screenshots for testing;
-release builds set `FLAG_SECURE`.
+The app is Kotlin + Jetpack Compose with Media3 local-only playback. App ID and
+display name come from [`../branding.toml`](../branding.toml). There is no
+internet permission, no Google Play services dependency and no automatic OS
+backup. Debug builds intentionally allow screenshots for testing; release
+builds set `FLAG_SECURE`.
 
 ## Run in Android Studio (simple steps)
 
@@ -98,6 +100,61 @@ Install on a running emulator/device:
   This staging file is only the user-selected original input, never decrypted
   vault media or thumbnails; stale `durgo-import-*` files are cleaned on app
   start.
+
+## Playback
+
+Tapping a video or audio item opens the Media3 player. A custom
+`VaultDataSource`/`VaultDataSourceFactory` serves authenticated byte ranges
+from `Vault.readRange` through an in-memory chunk window. There is no HTTP
+server, no loopback listener and no decrypted media file on disk. The player
+is released and the session locked when the app is backgrounded or **Lock** is
+pressed.
+
+## Gallery layout
+
+The unlocked screen has three tabs and one **Add to vault** button:
+
+- **Photos** — images and videos as a thumbnail grid, newest imports first
+  (ordering is kept in a device-local index of random file IDs only; the vault
+  wire format has no added timestamp).
+- **Albums** — the vault's existing folders (read-only in this version; folders
+  are created from the desktop/CLI or restored from a backup). Opening an album
+  filters its items.
+- **Files** — audio and other documents as a list.
+
+**Lock** is always visible in the top bar. **Backup & restore** and
+**Password & recovery** live in the `⋯` menu.
+
+## Backup, verify and restore
+
+`⋯ → Backup & restore` exports an encrypted bundle as one `.drg` file
+(CreateDocument), a folder, or split parts with a selectable part size
+(OpenDocumentTree). Export shows byte progress and can be cancelled; the app
+reminds you to keep the backup outside the phone. **Quick check** needs no
+secret; **Full verify** asks for the backup password or recovery words.
+**Restore and replace this vault** warns before wiping the current vault.
+After a full device wipe or `pm clear`, **Restore from backup** is also
+available from the Create and Unlock screens. SAF URIs are staged as encrypted
+bundles in app-private `files/backup-staging/` only for the operation and
+removed afterwards (see `../THREAT_MODEL.md` §3.13 and ADR 0030 addendum).
+
+## Password and recovery words
+
+`⋯ → Password & recovery` changes the current password and can replace the 24
+recovery words after password authorization. Both flows warn that older
+backups and old header copies still open with the password/recovery words that
+were current when they were made; only a future full re-key would revoke old
+credentials for current data.
+
+## Instrumented tests
+
+`androidTest` runs on an emulator/device and covers the forgot-password flow,
+Media3 range-source playback/seek/lock-release, backup export→verify→wipe→
+restore, password change + recovery rotation, and stale staging cleanup:
+
+```sh
+./gradlew :app:connectedDebugAndroidTest
+```
 
 ## Notes for developers
 
