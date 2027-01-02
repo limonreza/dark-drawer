@@ -1438,25 +1438,25 @@ class DurgoViewModel(application: Application) : AndroidViewModel(application) {
   fun restoreFresh(source: BackupSource, credentialSecret: String, useRecovery: Boolean) {
     if (_backup.value.busy) return
     _welcomeRestore.value = true
-    performRestore(source, credentialSecret, useRecovery, wipeExisting = false)
+    performRestore(source, credentialSecret, useRecovery, replaceExisting = false)
   }
 
-  /** Restore from the Backup panel: wipes the current vault first. */
+  /**
+   * Restore from the Backup panel. The selected backup is fully imported into
+   * staging first; the current vault is only replaced once the new vault has
+   * passed authentication and been written completely. A wrong password,
+   * damaged selection or missing part leaves the current vault untouched.
+   */
   fun restoreWipeAndReplace(source: BackupSource, credentialSecret: String, useRecovery: Boolean) {
     if (_backup.value.busy) return
-    // Release the open session/player without navigating away from the panel.
-    cancelInflight()
-    stopPlayer()
-    clearGallery()
-    lockActiveVault()
-    performRestore(source, credentialSecret, useRecovery, wipeExisting = true)
+    performRestore(source, credentialSecret, useRecovery, replaceExisting = true)
   }
 
   private fun performRestore(
     source: BackupSource,
     credentialSecret: String,
     useRecovery: Boolean,
-    wipeExisting: Boolean,
+    replaceExisting: Boolean,
   ) {
     val token = CancelToken()
     backupToken = token
@@ -1465,48 +1465,92 @@ class DurgoViewModel(application: Application) : AndroidViewModel(application) {
     scope.launch(Dispatchers.IO) {
       var stageDir: File? = null
       var finalState: BackupUiState? = null
+      var sessionReleased = false
       try {
-        if (wipeExisting) {
-          vaultDir.deleteRecursively()
-          GalleryRecencyStore(app).clear()
-        } else if (vaultDir.exists()) {
+        if (!replaceExisting && vaultDir.exists()) {
           throw IllegalStateException("a vault already exists")
         }
         val ffiSource = buildFfiSource(app, source, token) { dir -> stageDir = dir }
+        val stage = stageDir ?: throw IOException("restore staging unavailable")
+        val destination = if (replaceExisting) File(stage, "restored-vault") else vaultDir
         val credential = buildCredential(credentialSecret, useRecovery)
         val result = importBundle(
-          destinationPath = vaultDir.absolutePath,
+          destinationPath = destination.absolutePath,
           source = ffiSource,
           credential = credential,
           cancel = token,
           progress = backupProgressListener(),
         )
+        if (token.isCancelled()) throw BackupCancelled()
+        if (replaceExisting) {
+          withContext(Dispatchers.Main.immediate) {
+            cancelInflight()
+            stopPlayer()
+            lockActiveVault()
+          }
+          sessionReleased = true
+          installRestoredVault(destination)
+          GalleryRecencyStore(app).clear()
+        }
         BackupStorage.deleteQuietly(stageDir)
         stageDir = null
         withContext(Dispatchers.Main.immediate) {
-          _backup.value = BackupUiState(
-            restoreSucceeded = true,
-            result = "Restored ${result.items} items, ${result.folders} folders and " +
-              "${result.blobs} blobs. Unlock with the backup's password or recovery words.",
-          )
+          clearGallery()
           _welcomeRestore.value = false
           activeVault = null
           _screen.value = AppScreen.Unlock(
             info = "Backup restored. Unlock it with the backup's password.",
           )
+          _backup.value = BackupUiState(
+            restoreSucceeded = true,
+            result = "Restored ${result.items} items, ${result.folders} folders and " +
+              "${result.blobs} blobs. Unlock with the backup's password or recovery words.",
+          )
         }
       } catch (_: BackupCancelled) {
-        finalState = BackupUiState(error = "Restore cancelled. The previous vault was removed; restore again from your backup.")
+        finalState = BackupUiState(error = "Restore cancelled. The current vault was not changed.")
       } catch (error: FfiException) {
         finalState = BackupUiState(error = backupErrorMessage(error, "Restore failed."))
       } catch (_: Throwable) {
-        finalState = BackupUiState(error = "Restore failed. Check the backup file and its password.")
+        finalState = BackupUiState(error = "Restore failed. The current vault was not changed.")
       } finally {
         BackupStorage.deleteQuietly(stageDir)
         backupToken = null
-        finalState?.let { _backup.value = it }
+        withContext(Dispatchers.Main.immediate) {
+          val failure = finalState
+          if (sessionReleased && failure != null) {
+            clearGallery()
+            _screen.value = if (vaultDir.exists()) {
+              AppScreen.Unlock(
+                error = (failure.error ?: "Restore failed.") + " The previous vault is still on this device.",
+              )
+            } else {
+              AppScreen.Create(
+                error = (failure.error ?: "Restore failed.") + " No vault remains on this device; restore again from a backup.",
+                vaultExists = false,
+              )
+            }
+          }
+          failure?.let { _backup.value = it }
+        }
       }
     }
+  }
+
+  /** Swap a fully imported vault into place without destroying the old one on failure. */
+  private fun installRestoredVault(importedVault: File) {
+    val previous = File(vaultDir.parentFile, "vault-previous-${System.currentTimeMillis()}")
+    val hadPrevious = vaultDir.exists()
+    if (hadPrevious && !vaultDir.renameTo(previous)) {
+      throw IOException("cannot move the current vault aside")
+    }
+    if (!importedVault.renameTo(vaultDir)) {
+      if (hadPrevious && previous.exists() && !vaultDir.exists()) {
+        previous.renameTo(vaultDir)
+      }
+      throw IOException("cannot install the restored vault")
+    }
+    if (hadPrevious) BackupStorage.deleteQuietly(previous)
   }
 
   private class BackupCancelled : Exception()
@@ -1554,11 +1598,12 @@ class DurgoViewModel(application: Application) : AndroidViewModel(application) {
   }
 
   private fun backupErrorMessage(error: FfiException, fallback: String): String = when (error) {
+    is FfiException.DamagedBundlePart,
+    is FfiException.InvalidPartSelection,
+    -> "The selected split-part files are incomplete or damaged. Select every part of the same backup."
     is FfiException.WrongCredentialOrDamagedHeader,
     is FfiException.HeaderIntegrity,
     is FfiException.MalformedBundle,
-    is FfiException.DamagedBundlePart,
-    is FfiException.InvalidPartSelection,
     -> "The backup is incomplete, damaged, or the password/recovery words are wrong."
     is FfiException.Cancelled -> "The operation was cancelled."
     else -> readableError(error.message, fallback)

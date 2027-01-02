@@ -132,7 +132,10 @@ The unlocked screen has three tabs and one **Add to vault** button:
 (OpenDocumentTree). Export shows byte progress and can be cancelled; the app
 reminds you to keep the backup outside the phone. **Quick check** needs no
 secret; **Full verify** asks for the backup password or recovery words.
-**Restore and replace this vault** warns before wiping the current vault.
+**Restore and replace this vault** warns before replacing the current vault.
+The selected backup is imported into staging and fully authenticated first, so
+a wrong password, damaged bundle or missing split part leaves the current
+vault and session untouched; only then is the old vault swapped out.
 After a full device wipe or `pm clear`, **Restore from backup** is also
 available from the Create and Unlock screens. SAF URIs are staged as encrypted
 bundles in app-private `files/backup-staging/` only for the operation and
@@ -153,14 +156,17 @@ credentials for current data.
 
 `androidTest` runs on an emulator/device and covers the forgot-password flow,
 Media3 range-source playback/seek/lock-release, backup export→verify→wipe→
-restore, password change + recovery rotation, and stale staging cleanup:
+restore, incomplete split-part restore preserving the current vault, password
+change + recovery rotation, and stale staging cleanup:
 
 ```sh
 ./gradlew :app:connectedDebugAndroidTest
 ```
 
-Manual checks on the API 37 emulator used the real DocumentsUI picker for a
-single-file export → full verify → wipe and restore round trip. Gallery,
+Manual checks on the API 37 emulator used the real DocumentsUI picker for
+single-file, folder and split-part export → full verify → restore round trips,
+including rejecting a missing split part and a restore with one part missing
+while preserving the current vault. Gallery,
 backup, viewer, player and security screens were also checked at 360×640 dp
 (`wm size 720x1280`, density 320), at 150% and 200% font scale, and in
 landscape rotation. The release build (signed with the debug key only for

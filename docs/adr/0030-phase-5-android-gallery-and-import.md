@@ -170,7 +170,11 @@ export/verify/restore screens, and in-app password/recovery replacement.
   `BackupStorage.cleanStaleStaging` removes leftover operation directories at
   startup. The staged bytes are ciphertext bundles, not decrypted media. The
   final success/error UI state for export, verify and restore is published
-  only after the staging directory has been deleted.
+  only after the staging directory has been deleted. Replace-on-phone restore
+  imports the new vault into staging first, swaps it into place only after
+  complete authentication/import, and keeps the old vault if the selection is
+  invalid, incomplete (for example a missing split part), wrong-password or
+  cancelled.
 - *Crash-restart and error cleanup are automated.*
   `StagingCleanupTest.startup_removesStaleImportAndBackupStaging` creates a
   stale `durgo-import-*` file plus stale `export-*`/`source-*` backup
@@ -182,7 +186,9 @@ export/verify/restore screens, and in-app password/recovery replacement.
 - *Round-trip coverage.* `BackupFlowTest` exports an archive through the
   ViewModel/SAF-copy path, runs quick and full verify, wipes and restores the
   vault, unlocks it and asserts the item survives; this also exercises the
-  backup staging `finally` cleanup. `PlaybackDataSourceTest` proves exact
+  backup staging `finally` cleanup. A second test exports a two-part bundle,
+  attempts replace-restore with one part missing, and proves the old vault
+  header and items are untouched and still unlock. `PlaybackDataSourceTest` proves exact
   full/seek/chunk-window reads, ExoPlayer prepare/play/seek over the range
   source, and that locking releases the player and makes further reads fail.
 - *Picker and background behavior.* `BackupScreen` marks the ViewModel picker
@@ -195,7 +201,11 @@ export/verify/restore screens, and in-app password/recovery replacement.
 **Direct verification (2026-01-02, API 37 emulator):** real DocumentsUI single
 file export → full verify (4 items, 1 folder, 4 blobs) → restore and replace
 → unlock showed the restored gallery, with `files/backup-staging/` empty
-afterwards. Gallery, backup, security, photo viewer and video player were
+afterwards. The same picker flow was also verified for a folder bundle and a
+two-part split bundle (export, quick/full verify, restore and unlock). With
+one split part removed, quick/full verify failed with the incomplete-parts
+message and replace-restore left the current vault, session and gallery
+intact. Gallery, backup, security, photo viewer and video player were
 checked at 360×640 dp, 150% and 200% font scale, and landscape; the release
 build (debug-key signed locally) had `SECURE` in its window flags and
 `screencap`/recents previews were black.
